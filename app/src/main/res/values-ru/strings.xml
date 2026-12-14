@@ -112,6 +112,8 @@
     <string name="s_translate_unlimit">Убирает ограничение символов в поле перевода Gboard</string>
     <string name="t_pixel_extras">Доп. настройки клавиатуры Pixel</string>
     <string name="s_pixel_extras">Смешанный ввод с цифрами, пробелы у знаков, настройка верхней панели и порядок языков</string>
+    <string name="t_foldable_split">Раздельная клавиатура для складных</string>
+    <string name="s_foldable_split">Смягчает ограничения соотношения сторон и ширины Gboard, чтобы складные устройства открывали встроенную раздельную раскладку</string>
     <string name="t_swipe_dismiss">Закрытие свайпом вниз</string>
     <string name="s_swipe_dismiss">Смахните вниз по панели над клавиатурой, чтобы закрыть её</string>
     <string name="t_shift_delete">Удаление вперёд: Shift + Delete</string>

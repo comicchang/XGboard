@@ -209,6 +209,7 @@ private val EXTRAS = listOf(
     Toggle(XG, Prefs.HAPTICS, false, R.string.t_haptics, R.string.s_haptics, Icons.Rounded.Vibration),
     Toggle(XG, Prefs.CLOSE_SUGGESTIONS, false, R.string.t_close_suggestions, R.string.s_close_suggestions, Icons.Rounded.Close),
     Toggle(XG, Prefs.BT_MIC, false, R.string.t_bt_mic, R.string.s_bt_mic, Icons.Rounded.BluetoothAudio),
+    Toggle(XG, Prefs.FOLDABLE_SPLIT, false, R.string.t_foldable_split, R.string.s_foldable_split, Icons.Rounded.DevicesFold),
     Toggle(XG, Prefs.AI_WRITING, true, R.string.t_ai_writing, R.string.s_ai_writing, Icons.Rounded.AutoAwesome),
     Toggle(XG, Prefs.ADV_VOICE, true, R.string.t_adv_voice, R.string.s_adv_voice, Icons.Rounded.Mic),
     Toggle(XG, Prefs.RAMBLER, true, R.string.t_rambler, R.string.s_rambler, Icons.Rounded.GraphicEq),

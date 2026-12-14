@@ -112,6 +112,8 @@
     <string name="s_translate_unlimit">Gboard satır içi çeviri kutusundaki uzunluk sınırını kaldırır</string>
     <string name="t_pixel_extras">Ek Pixel klavye iyileştirmeleri</string>
     <string name="s_pixel_extras">Karışık dil ve rakam, noktalama boşluğu, üst çubuk kişiselleştirme ve dil sıralama</string>
+    <string name="t_foldable_split">Katlanabilir bölünmüş klavye</string>
+    <string name="s_foldable_split">Gboard\'un katlanabilir en-boy ve genişlik sınırlarını gevşeterek iç ekranda yerleşik bölünmüş düzeni açar</string>
     <string name="t_swipe_dismiss">Aşağı kaydırarak kapat</string>
     <string name="s_swipe_dismiss">Klavyenin üstündeki araç çubuğundan aşağı kaydırınca klavye kapanır</string>
     <string name="t_shift_delete">Shift + Sil ile ileri sil</string>

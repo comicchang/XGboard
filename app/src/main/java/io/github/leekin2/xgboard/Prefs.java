@@ -26,6 +26,7 @@ public final class Prefs {
     public static final String EMOJI_EXTRAS = "xgboard_flag_emoji_extras";
     public static final String TRANSLATE_UNLIMIT = "xgboard_flag_translate_unlimit";
     public static final String PIXEL_EXTRAS = "xgboard_flag_pixel_extras";
+    public static final String FOLDABLE_SPLIT = "xgboard_flag_foldable_split";
     public static final String SWIPE_DISMISS = "xgboard_swipe_dismiss";
     public static final String SHIFT_DELETE = "xgboard_shift_delete";
     /** Bumped by the "apply glass theme" button. */

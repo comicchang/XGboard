@@ -102,6 +102,14 @@ final class GboardExtras {
         if (on(Prefs.CLOSE_SUGGESTIONS)) flags.put("enable_close_proactive_suggestions_access_point", Boolean.TRUE);
         if (on(Prefs.BT_MIC)) flags.put("enable_use_bluetooth_setting", Boolean.TRUE);
         if (on(Prefs.HAPTICS)) flags.put("vibration_effect_min_sdk", 30L);
+        if (on(Prefs.FOLDABLE_SPLIT)) {
+            // Gboard's DeviceModeModule rejects foldables whose unfolded aspect ratio exceeds 1.34
+            // (e.g. wide/tall foldables at ~1.41-1.60), falling back to phone mode without split layout.
+            flags.put("foldable_aspect_ratio_max", 1.65d);
+            // Lower the default 600dp split input area minimum so 540-610dp inner screens do not trip
+            // split_keyboard_not_enough_space once side padding is accounted for.
+            flags.put("split_keyboard_default_input_area_width_dp", 540L);
+        }
         boolean aiWriting = on(Prefs.AI_WRITING, true);
         if (aiWriting) {
             // Pixel's AI writing tools (proofread, rephrase, tones) through Gboard's own server,
@@ -300,6 +308,9 @@ final class GboardExtras {
         if (forced instanceof Double) {
             // Writing tools: the output-language filter drops Turkish results; turn it off.
             if ("writing_tools_language_similarity_threshold".equals(key)) return result instanceof Double ? forced : result;
+            // Foldable split: raise a stricter aspect-ratio ceiling so wide/tall inner screens
+            // still qualify for foldable mode; a looser remote value is kept.
+            if ("foldable_aspect_ratio_max".equals(key)) return result instanceof Double d && d < (Double) forced ? forced : result;
             // Next-word threshold: only relax a stricter threshold, keeping any looser remote value.
             return result instanceof Double d && d > (Double) forced ? forced : result;
         }

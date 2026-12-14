@@ -112,6 +112,8 @@
     <string name="s_translate_unlimit">移除 Gboard 翻译输入框的字符数上限</string>
     <string name="t_pixel_extras">额外 Pixel 键盘增强</string>
     <string name="s_pixel_extras">中英数字混输、标点空格优化、顶部工具栏自定义与语言排序</string>
+    <string name="t_foldable_split">折叠屏分体键盘适配</string>
+    <string name="s_foldable_split">放宽 Gboard 折叠屏宽高比与宽度阈值，让非近方形内屏折叠机（如宽屏/长屏折叠）自动识别并启用原生分体键盘</string>
     <string name="t_swipe_dismiss">下滑收起键盘</string>
     <string name="s_swipe_dismiss">在键盘上方的工具栏向下滑动即可收起键盘</string>
     <string name="t_shift_delete">Shift + 删除 向后删除</string>

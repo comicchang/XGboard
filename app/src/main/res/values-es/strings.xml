@@ -112,6 +112,8 @@
     <string name="s_translate_unlimit">Elimina el límite de caracteres en el cuadro de traducción de Gboard</string>
     <string name="t_pixel_extras">Ajustes extra del teclado Pixel</string>
     <string name="s_pixel_extras">Idiomas y números mezclados, espacios de puntuación, barra superior y orden de idiomas</string>
+    <string name="t_foldable_split">Teclado dividido en plegables</string>
+    <string name="s_foldable_split">Amplía los límites de relación de aspecto y ancho para activar el teclado dividido nativo en pantallas internas de plegables</string>
     <string name="t_swipe_dismiss">Deslizar hacia abajo para cerrar</string>
     <string name="s_swipe_dismiss">Desliza hacia abajo en la barra sobre el teclado para cerrarlo</string>
     <string name="t_shift_delete">Borrar hacia delante con Shift + Borrar</string>
