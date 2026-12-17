@@ -58,6 +58,8 @@
     <string name="s_kashi_bar">13 shortcuts for the bar buttons, long-press menu, keyboard-coloured bar and clipboard, pins, custom history limit</string>
     <string name="t_compact">Slim bottom bar</string>
     <string name="s_compact">Shrinks Xiaomi\'s bottom bar from 55dp to 36dp, keeps the buttons</string>
+    <string name="t_remove_bottom_cutout">Remove bottom cutout dead zone</string>
+    <string name="s_remove_bottom_cutout">Strips bottom display-cutout padding (e.g. rotated foldables) so the keyboard can resize down to the bottom bar</string>
     <string name="t_glass">Glass transparency</string>
     <string name="s_glass">Makes the keyboard background blurred and transparent like HyperOS frosted glass</string>
     <string name="t_bar_glass">Transparent bottom bar</string>
@@ -112,6 +114,10 @@
     <string name="s_translate_unlimit">Removes the character cap in Gboard\'s inline Translate box</string>
     <string name="t_pixel_extras">Extra Pixel keyboard tweaks</string>
     <string name="s_pixel_extras">Mixed language &amp; digits, punctuation spacing, top bar customization and language order</string>
+    <string name="t_pinyin_digit">Pinyin: keep letters on digit / ?123</string>
+    <string name="s_pinyin_digit">Pressing a digit or tapping ?123 mid-Pinyin commits the raw letters (e.g. x256) instead of the first CJK candidate; candidate taps, space, Enter and English input stay untouched</string>
+    <string name="t_pinyin_globe">Pinyin: keep letters on globe switch</string>
+    <string name="s_pinyin_globe">Tapping the globe key mid-Pinyin to switch language or IME commits the raw letters instead of the first CJK candidate</string>
     <string name="t_foldable_split">Foldable split keyboard</string>
     <string name="s_foldable_split">Relaxes Gboard\'s foldable aspect-ratio and width limits so wide or tall foldables unlock native split layout on the inner screen</string>
     <string name="t_swipe_dismiss">Swipe down to close</string>

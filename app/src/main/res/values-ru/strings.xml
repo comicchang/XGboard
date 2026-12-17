@@ -58,6 +58,8 @@
     <string name="s_kashi_bar">13 действий для кнопок панели, меню по долгому нажатию, панель и буфер в цвет клавиатуры, закрепление, настраиваемый лимит истории</string>
     <string name="t_compact">Тонкая нижняя панель</string>
     <string name="s_compact">Уменьшает нижнюю панель Xiaomi с 55dp до 36dp, кнопки остаются</string>
+    <string name="t_remove_bottom_cutout">Убрать мёртвую зону нижнего выреза</string>
+    <string name="s_remove_bottom_cutout">Убирает нерегулируемый отступ нижнего выреза экрана (например, на перевёрнутых складных), чтобы клавиатура опускалась до нижней панели</string>
     <string name="t_glass">Стеклянная прозрачность</string>
     <string name="s_glass">Делает фон клавиатуры размытым и прозрачным, как матовое стекло HyperOS</string>
     <string name="t_bar_glass">Прозрачная нижняя панель</string>
@@ -112,6 +114,10 @@
     <string name="s_translate_unlimit">Убирает ограничение символов в поле перевода Gboard</string>
     <string name="t_pixel_extras">Доп. настройки клавиатуры Pixel</string>
     <string name="s_pixel_extras">Смешанный ввод с цифрами, пробелы у знаков, настройка верхней панели и порядок языков</string>
+    <string name="t_pinyin_digit">Pinyin: буквы при цифре / ?123</string>
+    <string name="s_pinyin_digit">Цифра или переход на ?123 посреди Pinyin вводит исходные буквы (x256) вместо первого кандидата; касания кандидатов, пробел, Enter и английский ввод не затрагиваются</string>
+    <string name="t_pinyin_globe">Pinyin: буквы при нажатии глобуса</string>
+    <string name="s_pinyin_globe">Нажатие клавиши глобуса посреди Pinyin для смены языка или клавиатуры вводит исходные буквы вместо первого кандидата</string>
     <string name="t_foldable_split">Раздельная клавиатура для складных</string>
     <string name="s_foldable_split">Смягчает ограничения соотношения сторон и ширины Gboard, чтобы складные устройства открывали встроенную раздельную раскладку</string>
     <string name="t_swipe_dismiss">Закрытие свайпом вниз</string>

@@ -66,6 +66,12 @@ final class CompactBar implements View.OnLayoutChangeListener {
     private static final int WRAPPER_BG_TAG = 0x7e0b5a16;
     private static final int RECHECK_TAG = 0x7e0b5a18;
 
+    /** Gboard 读取的 OEM 键盘底部预留系统属性（dp），含折叠屏专用属性。 */
+    private static final String[] KB_PAD_BOTTOM_PROPS = {
+            "ro.com.google.ime.kb_pad_port_b", "ro.com.google.ime.kb_pad_land_b",
+            "ro.com.google.ime.kbp_fport_b", "ro.com.google.ime.kbp_fland_b"
+    };
+
     private static final Map<ViewGroup, CompactBar> ATTACHED = new WeakHashMap<>();
     private static volatile WeakReference<View> liveBar = new WeakReference<>(null);
     private static volatile boolean compactDefault = true;
@@ -81,6 +87,24 @@ final class CompactBar implements View.OnLayoutChangeListener {
     public static boolean isBottomBarActive() {
         View bar = liveBar.get();
         return bar != null && bar.isAttachedToWindow() && bar.isShown() && bar.getHeight() > 0;
+    }
+
+    /** True when slim-bar mode owns the keyboard bottom spacing. */
+    private static boolean compactOn() {
+        try {
+            return GlassPrefs.get().getBoolean(Prefs.COMPACT_BAR, compactDefault);
+        } catch (Throwable t) {
+            return compactDefault;
+        }
+    }
+
+    /** 独立开关：是否消除底部挖孔导致的不可调死区。 */
+    private static boolean bottomCutoutOff() {
+        try {
+            return GlassPrefs.get().getBoolean(Prefs.REMOVE_BOTTOM_CUTOUT, true);
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     /** Hooks the HyperOS plugin loader to reach the bar manager inside the keyboard process. */
@@ -171,6 +195,8 @@ final class CompactBar implements View.OnLayoutChangeListener {
             hookBarRecolor(injector);
             hookManagerRecolor(loader);
             hookInputViewNavPadding(loader);
+            hookDisplayCutoutBottom();
+            hookSystemPadProperty();
             hookBarIconCopies();
             hookPopups();
             logInfo("bottom bar hooks ready");
@@ -196,12 +222,14 @@ final class CompactBar implements View.OnLayoutChangeListener {
                                         : 0;
                                 int nav = navBottomInset(v);
                                 int limit = (nav > 0 ? nav : Math.round(32f * density)) + Math.round(8f * density);
-                                if ((bottom > 0 && bottom <= limit) || (bottom == 0 && want > 0)) {
-                                    if (bottom != want) {
-                                        Object[] args = chain.getArgs().toArray();
-                                        args[3] = want;
-                                        return chain.proceed(args);
-                                    }
+                                boolean rewrite = (compactOn() || bottomCutoutOff())
+                                        ? bottom != want
+                                        : ((bottom > 0 && bottom <= limit) || (bottom == 0 && want > 0))
+                                                && bottom != want;
+                                if (rewrite) {
+                                    Object[] args = chain.getArgs().toArray();
+                                    args[3] = want;
+                                    return chain.proceed(args);
                                 }
                             }
                         }
@@ -221,6 +249,92 @@ final class CompactBar implements View.OnLayoutChangeListener {
             } catch (Throwable ignored) {
                 return 0;
             }
+        }
+
+        /**
+         * Android 15+ Gboard（KeyboardPaddings）在启用 auto_edge_to_edge_keyboard 时，
+         * 会通过 Display.getCutout().getSafeInsetBottom() 扣除 navBarHeight 作为 keyboard_bottom_frame 高度。
+         * 当折叠屏等设备 180° 倒持使挖孔落到底部时，Gboard 会在 HyperOS 底栏上方额外叠加 140px 不可调死区。
+         * 直接在 Display.getCutout() 与 WindowInsets.getDisplayCutout() 返回值层构造底部归零的 DisplayCutout
+         * 副本（内存字段本身归零，绕过 ART 对 getSafeInsetBottom() 的内联），保留顶部与左右挖孔、不关闭 edge-to-edge。
+         * 注意：绝不再单独 hook getSafeInsetBottom()，否则本方法内判定 dc.getSafeInsetBottom() > 0 会被短路跳过。
+         */
+        private static android.view.DisplayCutout stripBottomCutout(android.view.DisplayCutout orig) {
+            if (orig == null) return null;
+            int bottom = orig.getSafeInsetBottom();
+            Rect bottomRect = orig.getBoundingRectBottom();
+            if (bottom <= 0 && (bottomRect == null || bottomRect.isEmpty())) return orig;
+            android.graphics.Insets safe = android.graphics.Insets.of(
+                    orig.getSafeInsetLeft(), orig.getSafeInsetTop(), orig.getSafeInsetRight(), 0);
+            return new android.view.DisplayCutout(
+                    safe,
+                    orig.getBoundingRectLeft(),
+                    orig.getBoundingRectTop(),
+                    orig.getBoundingRectRight(),
+                    new Rect(),
+                    orig.getWaterfallInsets());
+        }
+
+        private void hookDisplayCutoutBottom() {
+            int hooked = 0;
+            try {
+                Method m = android.view.Display.class.getDeclaredMethod("getCutout");
+                doHook(m, chain -> {
+                    Object res = chain.proceed();
+                    if (bottomCutoutOff() && res instanceof android.view.DisplayCutout dc) {
+                        return stripBottomCutout(dc);
+                    }
+                    return res;
+                });
+                hooked++;
+            } catch (Throwable failure) {
+                logError("Display.getCutout guard unavailable", failure);
+            }
+            try {
+                Method m = WindowInsets.class.getDeclaredMethod("getDisplayCutout");
+                doHook(m, chain -> {
+                    Object res = chain.proceed();
+                    if (bottomCutoutOff() && res instanceof android.view.DisplayCutout dc) {
+                        return stripBottomCutout(dc);
+                    }
+                    return res;
+                });
+                hooked++;
+            } catch (Throwable failure) {
+                logError("WindowInsets.getDisplayCutout guard unavailable", failure);
+            }
+            logInfo("display cutout bottom guard ready hooks=" + hooked);
+        }
+
+        /** 仅在 ROM 确实配置了正值 kb_pad_*_b 底部预留属性时清零，未设置时不凭空造值。 */
+        private void hookSystemPadProperty() {
+            try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                for (Method m : sp.getDeclaredMethods()) {
+                    if (!m.getName().equals("get") || m.getReturnType() != String.class) continue;
+                    Class<?>[] types = m.getParameterTypes();
+                    if (types.length == 0 || types[0] != String.class) continue;
+                    doHook(m, chain -> {
+                        Object orig = chain.proceed();
+                        if (chain.getArg(0) instanceof String key && isKbPadBottomProp(key)
+                                && (compactOn() || bottomCutoutOff()) && orig instanceof String s && !s.isEmpty()) {
+                            try {
+                                if (Float.parseFloat(s) > 0f) return "0";
+                            } catch (NumberFormatException ignored) { }
+                        }
+                        return orig;
+                    });
+                }
+            } catch (Throwable failure) {
+                logError("keyboard pad property unavailable", failure);
+            }
+        }
+
+        private static boolean isKbPadBottomProp(String key) {
+            for (String p : KB_PAD_BOTTOM_PROPS) {
+                if (p.equals(key)) return true;
+            }
+            return false;
         }
 
         /**

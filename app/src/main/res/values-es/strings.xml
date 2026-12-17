@@ -58,6 +58,8 @@
     <string name="s_kashi_bar">13 accesos para los botones de la barra, menú al mantener pulsado, barra y portapapeles del color del teclado, fijados, límite de historial ajustable</string>
     <string name="t_compact">Barra inferior delgada</string>
     <string name="s_compact">Reduce la barra inferior de Xiaomi de 55dp a 36dp y mantiene los botones</string>
+    <string name="t_remove_bottom_cutout">Eliminar zona muerta del recorte inferior</string>
+    <string name="s_remove_bottom_cutout">Quita el margen inferior reservado por el recorte de pantalla para ajustar el teclado hasta la barra inferior</string>
     <string name="t_glass">Transparencia de cristal</string>
     <string name="s_glass">Hace el fondo del teclado borroso y transparente como el cristal esmerilado de HyperOS</string>
     <string name="t_bar_glass">Barra inferior transparente</string>
@@ -112,6 +114,10 @@
     <string name="s_translate_unlimit">Elimina el límite de caracteres en el cuadro de traducción de Gboard</string>
     <string name="t_pixel_extras">Ajustes extra del teclado Pixel</string>
     <string name="s_pixel_extras">Idiomas y números mezclados, espacios de puntuación, barra superior y orden de idiomas</string>
+    <string name="t_pinyin_digit">Pinyin: conservar letras al pulsar dígito / ?123</string>
+    <string name="s_pinyin_digit">Al pulsar un dígito o tocar ?123 a mitad de Pinyin se escriben las letras originales (x256) en vez del primer candidato; toques de candidatos, espacio, Intro e inglés intactos</string>
+    <string name="t_pinyin_globe">Pinyin: conservar letras al pulsar el globo</string>
+    <string name="s_pinyin_globe">Al tocar la tecla de globo a mitad de Pinyin para cambiar de idioma o teclado se escriben las letras originales en vez del primer candidato</string>
     <string name="t_foldable_split">Teclado dividido en plegables</string>
     <string name="s_foldable_split">Amplía los límites de relación de aspecto y ancho para activar el teclado dividido nativo en pantallas internas de plegables</string>
     <string name="t_swipe_dismiss">Deslizar hacia abajo para cerrar</string>

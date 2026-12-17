@@ -58,6 +58,8 @@
     <string name="s_kashi_bar">底栏按钮 13 种快捷功能、长按菜单、底栏与剪贴板跟随键盘颜色、置顶、可调历史上限</string>
     <string name="t_compact">精简底栏</string>
     <string name="s_compact">将小米底栏从 55dp 缩小到 36dp，按钮保留</string>
+    <string name="t_remove_bottom_cutout">消除底部挖孔死区</string>
+    <string name="s_remove_bottom_cutout">移除底部挖孔/安全区导致的不可调留白（如折叠屏倒持场景），让键盘可拉至底栏边缘</string>
     <string name="t_glass">毛玻璃透明</string>
     <string name="s_glass">让键盘背景像 HyperOS 毛玻璃一样模糊透明</string>
     <string name="t_bar_glass">透明底栏</string>
@@ -112,6 +114,10 @@
     <string name="s_translate_unlimit">移除 Gboard 翻译输入框的字符数上限</string>
     <string name="t_pixel_extras">额外 Pixel 键盘增强</string>
     <string name="s_pixel_extras">中英数字混输、标点空格优化、顶部工具栏自定义与语言排序</string>
+    <string name="t_pinyin_digit">拼音切数字原样上屏</string>
+    <string name="s_pinyin_digit">拼音打一半直接按数字或点 ?123 切数字面板时，原样上屏原始字母（如 x256），不再按首候选汉字上屏；点选候选词、空格、回车与英文输入不受影响</string>
+    <string name="t_pinyin_globe">拼音点地球键原样上屏</string>
+    <string name="s_pinyin_globe">拼音打一半点地球键切换语言或输入法时，原样上屏原始字母，不再按首候选汉字上屏</string>
     <string name="t_foldable_split">折叠屏分体键盘适配</string>
     <string name="s_foldable_split">放宽 Gboard 折叠屏宽高比与宽度阈值，让非近方形内屏折叠机（如宽屏/长屏折叠）自动识别并启用原生分体键盘</string>
     <string name="t_swipe_dismiss">下滑收起键盘</string>

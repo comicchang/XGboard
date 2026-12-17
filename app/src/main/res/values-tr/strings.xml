@@ -58,6 +58,8 @@
     <string name="s_kashi_bar">Bar tuşlarına 13 kısayol, uzun basma menüsü, klavye renginde bar ve pano, sabitleme, ayarlanabilir geçmiş limiti</string>
     <string name="t_compact">İnce alt bar</string>
     <string name="s_compact">Xiaomi\'nin alt barını 55dp\'den 36dp\'ye indirir, tuşlar kalır</string>
+    <string name="t_remove_bottom_cutout">Alt çentik ölü bölgesini kaldır</string>
+    <string name="s_remove_bottom_cutout">Alt kamera deliği/güvenli alan boşluğunu kaldırır, klavye alt bar kenarına kadar uzatılabilir</string>
     <string name="t_glass">Cam şeffaflık</string>
     <string name="s_glass">Klavyenin arkasını HyperOS buzlu camı gibi bulanık ve şeffaf yapar</string>
     <string name="t_bar_glass">Şeffaf alt bar</string>
@@ -112,6 +114,10 @@
     <string name="s_translate_unlimit">Gboard satır içi çeviri kutusundaki uzunluk sınırını kaldırır</string>
     <string name="t_pixel_extras">Ek Pixel klavye iyileştirmeleri</string>
     <string name="s_pixel_extras">Karışık dil ve rakam, noktalama boşluğu, üst çubuk kişiselleştirme ve dil sıralama</string>
+    <string name="t_pinyin_digit">Pinyin: rakam / ?123 basınca harfleri koru</string>
+    <string name="s_pinyin_digit">Pinyin ortasında rakam veya ?123 basmak ilk aday yerine ham harfleri (x256) yazar; aday dokunuşları, boşluk, Enter ve İngilizce giriş etkilenmez</string>
+    <string name="t_pinyin_globe">Pinyin: dünya tuşunda harfleri koru</string>
+    <string name="s_pinyin_globe">Pinyin ortasında dil veya klavye değiştirmek için dünya tuşuna basınca ilk aday yerine ham harfleri yazar</string>
     <string name="t_foldable_split">Katlanabilir bölünmüş klavye</string>
     <string name="s_foldable_split">Gboard\'un katlanabilir en-boy ve genişlik sınırlarını gevşeterek iç ekranda yerleşik bölünmüş düzeni açar</string>
     <string name="t_swipe_dismiss">Aşağı kaydırarak kapat</string>

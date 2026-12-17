@@ -180,6 +180,7 @@ private val KEYBOARD = listOf(
     Toggle(CLIP, "ime_sink_layout", false, R.string.t_sink, R.string.s_sink, Icons.Rounded.KeyboardDoubleArrowDown,
         requires = "ime_fullscreen_unlock"),
     Toggle(XG, Prefs.COMPACT_BAR, true, R.string.t_compact, R.string.s_compact, Icons.Rounded.VerticalAlignBottom),
+    Toggle(XG, Prefs.REMOVE_BOTTOM_CUTOUT, true, R.string.t_remove_bottom_cutout, R.string.s_remove_bottom_cutout, Icons.Rounded.Fullscreen),
 )
 
 private val GLASS = listOf(
@@ -219,6 +220,8 @@ private val EXTRAS = listOf(
     Toggle(XG, Prefs.EMOJI_EXTRAS, false, R.string.t_emoji_extras, R.string.s_emoji_extras, Icons.Rounded.AddReaction),
     Toggle(XG, Prefs.TRANSLATE_UNLIMIT, false, R.string.t_translate_unlimit, R.string.s_translate_unlimit, Icons.Rounded.Translate),
     Toggle(XG, Prefs.PIXEL_EXTRAS, false, R.string.t_pixel_extras, R.string.s_pixel_extras, Icons.Rounded.Tune),
+    Toggle(XG, Prefs.PINYIN_DIGIT_RAW, true, R.string.t_pinyin_digit, R.string.s_pinyin_digit, Icons.Rounded.Dialpad),
+    Toggle(XG, Prefs.PINYIN_GLOBE_RAW, true, R.string.t_pinyin_globe, R.string.s_pinyin_globe, Icons.Rounded.Language),
 )
 
 private val GESTURES = listOf(

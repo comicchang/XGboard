@@ -8,6 +8,8 @@ public final class Prefs {
     public static final String GLASS_BLUR = "pref_frosted_glass_blur_radius_px";
     public static final String GLASS_THEME = "xgboard_glass_theme";
     public static final String COMPACT_BAR = "xgboard_compact_bar";
+    /** 消除底部挖孔/安全区导致的不可调底部死区（如折叠屏倒持场景）。 */
+    public static final String REMOVE_BOTTOM_CUTOUT = "xgboard_remove_bottom_cutout";
     /** Enhanced HyperOS bar functions (see KashiBridge). */
     public static final String KASHI_BAR = "xgboard_kashi_bar";
     public static final String BAR_GLASS = "xgboard_bar_glass";
@@ -33,6 +35,10 @@ public final class Prefs {
     public static final String THEME_REQUEST = "xgboard_theme_request";
     /** Extra space under the keyboard, in dp. */
     public static final String BOTTOM_PADDING = "xgboard_bottom_padding";
+    /** 中文拼音按数字键或切数字面板（?123）时原样上屏原始字母，不按首候选汉字上屏。 */
+    public static final String PINYIN_DIGIT_RAW = "xgboard_pinyin_digit_raw";
+    /** 中文拼音点地球键切换语言/输入法时原样上屏原始字母，不按首候选汉字上屏。 */
+    public static final String PINYIN_GLOBE_RAW = "xgboard_pinyin_globe_raw";
     /** Maximum clipboard history items (0 = unlimited). */
     public static final String CLIPBOARD_LIMIT = "pref_clipboard_limit";
     public static final int DEFAULT_CLIPBOARD_LIMIT = 30;
