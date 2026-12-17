@@ -9,3 +9,6 @@ local.properties
 *.aab
 .DS_Store
 Thumbs.db
+.project
+.classpath
+.settings/
