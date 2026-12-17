@@ -62,6 +62,7 @@ final class GboardExtras {
     void onWindowHidden() {
         shiftHeld = false;
         consumeTriggers();
+        globeCommittedAt = 0L;
         clearTypedLetters();
     }
 
@@ -1314,6 +1315,7 @@ final class GboardExtras {
     private volatile boolean shiftHeld;
     private volatile long digitTriggerAt;
     private volatile long globeTriggerAt;
+    private volatile long globeCommittedAt;
     private EventShape shape;
 
     private boolean pinyinRawEnabled() {
@@ -1342,7 +1344,7 @@ final class GboardExtras {
         shape = new EventShape(entry.getParameterTypes()[0]);
         module.hook(entry, chain -> {
             Object event = chain.getArg(0);
-            if (pinyinRawEnabled()) notePinyinRawTrigger(event);
+            if (pinyinRawEnabled()) notePinyinRawTrigger(event, chain.getThisObject());
             Object mapped = shiftDelete ? remap(event) : event;
             if (mapped == event) return chain.proceed();
             Object[] args = chain.getArgs().toArray();
@@ -1351,7 +1353,7 @@ final class GboardExtras {
         });
         if (dispatch != null && pinyinRawEnabled()) {
             module.hook(dispatch, chain -> {
-                if (pinyinRawEnabled()) notePinyinRawTrigger(chain.getArg(0));
+                if (pinyinRawEnabled()) notePinyinRawTrigger(chain.getArg(0), chain.getThisObject());
                 return chain.proceed();
             });
         }
@@ -1399,7 +1401,7 @@ final class GboardExtras {
      * 注意：必须先判 1 字符 payload（字母 vs 数字），再用 KeyEvent.KEYCODE_0..9 (7..16)，
      * 严禁用 ASCII '0'..'9' (48..57) 判 code，否则会与 KeyEvent.KEYCODE_T..Z (48..54) 冲突。
      */
-    private void notePinyinRawTrigger(Object event) {
+    private void notePinyinRawTrigger(Object event, Object imeObj) {
         EventShape s = shape;
         if (s == null || event == null || event.getClass() != s.type) return;
         long nowEv = android.os.SystemClock.uptimeMillis();
@@ -1442,7 +1444,12 @@ final class GboardExtras {
                     return;
                 }
                 if (isLanguageSwitch(code)) {
-                    if (globeOn) globeTriggerAt = nowEv;
+                    if (globeOn) {
+                        globeTriggerAt = nowEv;
+                        if (imeObj instanceof InputMethodService ims) {
+                            commitRawOnGlobeSwitch(ims);
+                        }
+                    }
                     return;
                 }
                 if (code == KeyEvent.KEYCODE_DEL && isDelete) {
@@ -1534,6 +1541,53 @@ final class GboardExtras {
         return target.contains("digit") || target.contains("symbol") || target.contains("number");
     }
 
+    /** 点地球键切换语言或输入法时直接把未选字的原始拼音上屏，避免 Gboard 切走时直接丢弃组字缓冲。 */
+    private void commitRawOnGlobeSwitch(InputMethodService ime) {
+        if (ime == null || !on(Prefs.PINYIN_GLOBE_RAW, true)) return;
+        android.view.inputmethod.InputConnection ic = ime.getCurrentInputConnection();
+        if (ic == null) return;
+        String raw = currentTypedLetters();
+        if (raw == null || raw.isEmpty()) return;
+        clearTypedLetters();
+        clearComposingState(ic);
+        consumeTriggers();
+        globeCommittedAt = android.os.SystemClock.uptimeMillis();
+        selfRewriting.set(Boolean.TRUE);
+        try {
+            ic.commitText(raw, 1);
+            module.info("pinyin globe commit: " + raw.length() + " raw");
+        } catch (Throwable failure) {
+            module.error("pinyin globe commit failed", failure);
+        } finally {
+            selfRewriting.set(Boolean.FALSE);
+        }
+    }
+
+    /** 兜底拦截 InputMethodService 级别的切输入法入口（覆盖小米底栏/系统地球键切换）。 */
+    private void hookImeSwitchForGlobe() {
+        int hooked = 0;
+        for (Method m : InputMethodService.class.getDeclaredMethods()) {
+            String n = m.getName();
+            if (!"switchToNextInputMethod".equals(n)
+                    && !"switchToPreviousInputMethod".equals(n)
+                    && !"switchInputMethod".equals(n)) {
+                continue;
+            }
+            try {
+                module.hook(m, chain -> {
+                    if (chain.getThisObject() instanceof InputMethodService ims) {
+                        commitRawOnGlobeSwitch(ims);
+                    }
+                    return chain.proceed();
+                });
+                hooked++;
+            } catch (Throwable failure) {
+                module.error("globe switch hook unavailable: " + n, failure);
+            }
+        }
+        if (hooked > 0) module.info("pinyin globe switch hooks ready: " + hooked);
+    }
+
     /** 仅识别地球键切换语言或切换系统输入法的事件。 */
     private static boolean isLanguageSwitch(int code) {
         return code == KEYCODE_SWITCH_LANGUAGE
@@ -1581,6 +1635,12 @@ final class GboardExtras {
                     }
                     if (chain.getArg(0) instanceof CharSequence text) {
                         Object self = chain.getThisObject();
+                        if (!composing && globeCommittedFresh()
+                                && PinyinDigitRewrite.isCjkIdeographs(text.toString())) {
+                            globeCommittedAt = 0L;
+                            module.info("pinyin globe dedup cjk: " + text.length());
+                            return Boolean.TRUE;
+                        }
                         Composing st = composingState(self);
                         String raw = st.raw != null ? st.raw : currentTypedLetters();
                         boolean digitHit = on(Prefs.PINYIN_DIGIT_RAW, true) && digitTriggerFresh();
@@ -1633,11 +1693,12 @@ final class GboardExtras {
                     Method cm = funnelCommitText;
                     boolean digitHit = on(Prefs.PINYIN_DIGIT_RAW, true) && digitTriggerFresh();
                     boolean globeHit = on(Prefs.PINYIN_GLOBE_RAW, true) && globeTriggerFresh();
-                    if (cm != null && raw != null && st.cjkComposing && (digitHit || globeHit)) {
+                    if (cm != null && raw != null && ((st.cjkComposing && digitHit) || globeHit)) {
                         st.raw = null;
                         st.cjkComposing = false;
                         clearTypedLetters();
                         consumeTriggers();
+                        if (globeHit) globeCommittedAt = android.os.SystemClock.uptimeMillis();
                         module.info("pinyin " + (globeHit ? "globe" : "digit")
                                 + " finish rewrite: " + raw.length() + " raw");
                         selfRewriting.set(Boolean.TRUE);
@@ -1656,12 +1717,14 @@ final class GboardExtras {
                     || ("setComposingRegion".equals(n) && p.length >= 2)) {
                 module.hook(m, chain -> {
                     clearComposingState(chain.getThisObject());
+                    clearTypedLetters();
                     return chain.proceed();
                 });
                 hooked++;
             }
         }
         if (hooked == 0) throw new IllegalStateException("commit funnel methods missing");
+        hookImeSwitchForGlobe();
         module.info("pinyin digit commit funnel ready: " + funnel.getSimpleName());
     }
 
@@ -1690,6 +1753,11 @@ final class GboardExtras {
     private boolean globeTriggerFresh() {
         long at = globeTriggerAt;
         return at != 0L && android.os.SystemClock.uptimeMillis() - at <= 1000L;
+    }
+
+    private boolean globeCommittedFresh() {
+        long at = globeCommittedAt;
+        return at != 0L && android.os.SystemClock.uptimeMillis() - at <= 500L;
     }
 
     private void consumeTriggers() {
