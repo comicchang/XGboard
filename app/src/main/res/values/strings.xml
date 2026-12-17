@@ -118,6 +118,9 @@
     <string name="s_pinyin_digit">Pressing a digit or tapping ?123 mid-Pinyin commits the raw letters (e.g. x256) instead of the first CJK candidate; candidate taps, space, Enter and English input stay untouched</string>
     <string name="t_pinyin_globe">Pinyin: keep letters on globe switch</string>
     <string name="s_pinyin_globe">Tapping the globe key mid-Pinyin to switch language or IME commits the raw letters instead of the first CJK candidate</string>
+    <string name="t_voice_polish">On-device voice polish (post-stop)</string>
+    <string name="s_voice_polish">After Gboard voice typing stops, polishes the dictated utterance with the on-device model (mimo_dev) into clean text or 1. 2. 3. lists; silently keeps the original text when unavailable</string>
+    <string name="n_voice_polish">Requires root: set persist.taiyi.debug.mode=true and persist.taiyi.auth.disable=true to enable</string>
     <string name="t_foldable_split">Foldable split keyboard</string>
     <string name="s_foldable_split">Relaxes Gboard\'s foldable aspect-ratio and width limits so wide or tall foldables unlock native split layout on the inner screen</string>
     <string name="t_swipe_dismiss">Swipe down to close</string>

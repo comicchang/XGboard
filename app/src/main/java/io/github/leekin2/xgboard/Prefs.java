@@ -39,6 +39,8 @@ public final class Prefs {
     public static final String PINYIN_DIGIT_RAW = "xgboard_pinyin_digit_raw";
     /** 中文拼音点地球键切换语言/输入法时原样上屏原始字母，不按首候选汉字上屏。 */
     public static final String PINYIN_GLOBE_RAW = "xgboard_pinyin_globe_raw";
+    /** Gboard 原生语音停麦后自动调用本机端侧小模型整理口语（无权限或不可用时静默跳过）。 */
+    public static final String VOICE_POLISH = "xgboard_voice_polish";
     /** Maximum clipboard history items (0 = unlimited). */
     public static final String CLIPBOARD_LIMIT = "pref_clipboard_limit";
     public static final int DEFAULT_CLIPBOARD_LIMIT = 30;

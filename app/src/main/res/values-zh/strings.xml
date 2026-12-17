@@ -118,6 +118,9 @@
     <string name="s_pinyin_digit">拼音打一半直接按数字或点 ?123 切数字面板时，原样上屏原始字母（如 x256），不再按首候选汉字上屏；点选候选词、空格、回车与英文输入不受影响</string>
     <string name="t_pinyin_globe">拼音点地球键原样上屏</string>
     <string name="s_pinyin_globe">拼音打一半点地球键切换语言或输入法时，原样上屏原始字母，不再按首候选汉字上屏</string>
+    <string name="t_voice_polish">语音停麦自动 AI 整理</string>
+    <string name="s_voice_polish">Gboard 原生语音停麦后调用本机端侧小模型（mimo_dev）自动顺滑去口癖并整理成 1. 2. 3. 条目；无权限或不可用时静默跳过并保留原文</string>
+    <string name="n_voice_polish">需在已 root 设备上设置 persist.taiyi.debug.mode=true 与 persist.taiyi.auth.disable=true 后可用</string>
     <string name="t_foldable_split">折叠屏分体键盘适配</string>
     <string name="s_foldable_split">放宽 Gboard 折叠屏宽高比与宽度阈值，让非近方形内屏折叠机（如宽屏/长屏折叠）自动识别并启用原生分体键盘</string>
     <string name="t_swipe_dismiss">下滑收起键盘</string>

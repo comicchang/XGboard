@@ -169,6 +169,7 @@ private data class Toggle(
     val group: String, val key: String, val default: Boolean,
     val title: Int, val summary: Int, val icon: ImageVector,
     val requires: String? = null,
+    val note: Int? = null,
 )
 
 private const val CLIP = ClipFixEngine.GROUP
@@ -222,6 +223,8 @@ private val EXTRAS = listOf(
     Toggle(XG, Prefs.PIXEL_EXTRAS, false, R.string.t_pixel_extras, R.string.s_pixel_extras, Icons.Rounded.Tune),
     Toggle(XG, Prefs.PINYIN_DIGIT_RAW, true, R.string.t_pinyin_digit, R.string.s_pinyin_digit, Icons.Rounded.Dialpad),
     Toggle(XG, Prefs.PINYIN_GLOBE_RAW, true, R.string.t_pinyin_globe, R.string.s_pinyin_globe, Icons.Rounded.Language),
+    Toggle(XG, Prefs.VOICE_POLISH, true, R.string.t_voice_polish, R.string.s_voice_polish, Icons.Rounded.AutoFixHigh,
+        note = R.string.n_voice_polish),
 )
 
 private val GESTURES = listOf(
@@ -342,6 +345,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         wtDeps = checkWritingToolsDeps(this)
+        try {
+            sendBroadcast(Intent(VoicePolishHook.ACTION_VISIBILITY_PING).setPackage(XGboardModule.GBOARD))
+        } catch (_: Throwable) { }
     }
 
     override fun onDestroy() {
@@ -426,6 +432,7 @@ class MainActivity : ComponentActivity() {
 
     private fun id(group: String, key: String) = "$group/$key"
     private fun bool(t: Toggle) = values[id(t.group, t.key)] as? Boolean ?: t.default
+    private fun summary(t: Toggle): String = t.note?.let { s(t.summary) + "\n\n" + s(it) } ?: s(t.summary)
     private fun children(t: Toggle) = ALL.filter { it.requires == t.key }
     private fun barOn() = bool(KEYBOARD.first { it.key == Prefs.KASHI_BAR })
     private fun aiWritingOn() = bool(EXTRAS.first { it.key == Prefs.AI_WRITING })
@@ -935,7 +942,7 @@ class MainActivity : ComponentActivity() {
         val kids = children(t)
         val sliders = t.key == Prefs.GLASS
         if (kids.isEmpty() && !sliders) {
-            XToggle(t.icon, s(t.title), s(t.summary), bool(t), connected) { set(t, it) }
+            XToggle(t.icon, s(t.title), summary(t), bool(t), connected) { set(t, it) }
             return
         }
         var open by rememberSaveable(t.key) { mutableStateOf(false) }
@@ -943,7 +950,7 @@ class MainActivity : ComponentActivity() {
         val on = bool(t)
         BasicComponent(
             modifier = Modifier.semantics { stateDescription = if (on) s(R.string.on) else s(R.string.off) },
-            title = s(t.title), summary = s(t.summary),
+            title = s(t.title), summary = summary(t),
             startAction = { XRowIcon(t.icon, connected) },
             endActions = {
                 XIcon(Icons.Rounded.ExpandMore, s(R.string.options), Modifier.padding(end = 8.dp).rotate(turn),
@@ -955,7 +962,7 @@ class MainActivity : ComponentActivity() {
         AnimatedVisibility(open, enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
             exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()) {
             Column {
-                kids.forEach { k -> XToggle(k.icon, s(k.title), s(k.summary), bool(k), connected && on) { set(k, it) } }
+                kids.forEach { k -> XToggle(k.icon, s(k.title), summary(k), bool(k), connected && on) { set(k, it) } }
                 if (sliders) {
                     XSlider(Icons.Rounded.Opacity, s(R.string.opacity), "%", opacity(), 0..100, connected && on) { v, onFail ->
                         setInt(Prefs.GLASS_OPACITY, v, false, onFail)
@@ -1143,7 +1150,7 @@ class MainActivity : ComponentActivity() {
                                 val count = visible.size + if (glass) 2 else if (keyboard || showClipLimit) 1 else 0
                                 MGroup(s(g.title)) {
                                     visible.forEachIndexed { i, t ->
-                                        MToggle(i, count, t.icon, s(t.title), s(t.summary), bool(t), connected && parentOn(t)) { set(t, it) }
+                                        MToggle(i, count, t.icon, s(t.title), summary(t), bool(t), connected && parentOn(t)) { set(t, it) }
                                     }
                                     if (showClipLimit) MClipboardLimitRow(visible.size, count)
                                     if (keyboard) MSlider(visible.size, count, Icons.Rounded.VerticalAlignTop, s(R.string.padding_title), " dp",

@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="com.xiaomi.aiservice.permission.AI_ABILITY" />
     <queries>
         <package android:name="com.google.android.aicore" />
         <package android:name="com.google.android.inputmethod.latin" />
+        <package android:name="com.xiaomi.aiservice" />
         <package android:name="org.lsposed.manager" />
     </queries>
     <application
@@ -18,5 +20,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".VoicePolishProvider"
+            android:authorities="io.github.leekin2.xgboard.voicepolish"
+            android:exported="true" />
     </application>
 </manifest>

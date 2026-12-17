@@ -39,6 +39,7 @@ public final class XGboardModule extends XposedModule {
     private volatile SharedPreferences prefs;
     private volatile boolean prefsErrorLogged;
     private volatile GboardExtras extras;
+    private volatile VoicePolishHook voicePolish;
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
@@ -145,6 +146,13 @@ public final class XGboardModule extends XposedModule {
             ex.install(loader, param.getApplicationInfo());
         } catch (Throwable failure) {
             error("extras unavailable", failure);
+        }
+        try {
+            VoicePolishHook vp = new VoicePolishHook(this, currentPrefs);
+            voicePolish = vp;
+            vp.install(loader);
+        } catch (Throwable failure) {
+            error("voice polish unavailable", failure);
         }
     }
 
@@ -256,6 +264,8 @@ public final class XGboardModule extends XposedModule {
                 prepare(ime);
                 GboardExtras ex = extras;
                 if (ex != null) ex.attachIme(ime);
+                VoicePolishHook vp = voicePolish;
+                if (vp != null) vp.attachIme(ime);
                 Window win = (Window) chain.getArg(0);
                 boolean isFullscreen = Boolean.TRUE.equals(chain.getArg(1));
                 boolean isCandidatesOnly = Boolean.TRUE.equals(chain.getArg(2));
@@ -285,6 +295,8 @@ public final class XGboardModule extends XposedModule {
             if (service.isInstance(self) && self instanceof InputMethodService ime) {
                 GboardExtras ex = extras;
                 if (ex != null) ex.onWindowShown(ime);
+                VoicePolishHook vp = voicePolish;
+                if (vp != null) vp.attachIme(ime);
                 Window win = windowOf(ime);
                 if (win != null) {
                     Runnable fallback = () -> {
@@ -309,6 +321,8 @@ public final class XGboardModule extends XposedModule {
             if (service.isInstance(self) && self instanceof InputMethodService ime) {
                 GboardExtras ex = extras;
                 if (ex != null) ex.onWindowHidden();
+                VoicePolishHook vp = voicePolish;
+                if (vp != null) vp.onWindowHidden();
                 Window win = windowOf(ime);
                 if (win != null) {
                     XiaomiHyperMaterial.onWindowHidden(win);
