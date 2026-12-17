@@ -110,6 +110,17 @@ final class GboardExtras {
             // split_keyboard_not_enough_space once side padding is accounted for.
             flags.put("split_keyboard_default_input_area_width_dp", 540L);
         }
+        // Gboard reserves its own hidden bottom gap on tall screens ("keyboard_bottom_to_screen_inch"
+        // on 18.8.x, "normal_keyboard_bottom_gap_from_screen_inch" before): KeyboardModeUtils offsets
+        // the keyboard by inches × ydpi minus the nav-bar inset. Where that inset is thin (foldable
+        // inner screens) the whole reserve shows as a dead band under the keys that no setting can
+        // remove. Pin every generation's reserve to zero so the module's own bottom-space slider is
+        // the single, adjustable source of keyboard bottom spacing (0d rides forcedValue's clamp).
+        for (String f : new String[] {"keyboard_bottom_to_screen_inch",
+                "normal_keyboard_bottom_gap_from_screen_inch", "normal_keyboard_bottom_inch",
+                "normal_keyboard_deadzone_bottom_inch"}) {
+            flags.put(f, 0d);
+        }
         boolean aiWriting = on(Prefs.AI_WRITING, true);
         if (aiWriting) {
             // Pixel's AI writing tools (proofread, rephrase, tones) through Gboard's own server,
