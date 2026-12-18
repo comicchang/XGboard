@@ -16,8 +16,11 @@ import android.os.Bundle;
 public final class VoicePolishProvider extends ContentProvider {
 
     public static final String AUTHORITY = "io.github.leekin2.xgboard.voicepolish";
-    public static final Uri CONTENT_URI = Uri.parse("content://" + AUTHORITY);
     public static final String METHOD_REWRITE = "rewrite";
+
+    public static Uri contentUri() {
+        return Uri.parse("content://" + AUTHORITY);
+    }
     public static final String METHOD_SELF_TEST = "self_test";
 
     public static final String EXTRA_RAW_TEXT = "raw_text";
@@ -27,10 +30,28 @@ public final class VoicePolishProvider extends ContentProvider {
     public static final String EXTRA_LATENCY_MS = "latency_ms";
 
     private static final String MODULE_PKG = "io.github.leekin2.xgboard";
+    private static final String GBOARD_PKG = "com.google.android.inputmethod.latin";
 
     @Override
     public boolean onCreate() {
         return true;
+    }
+
+    /** 严格校验调用方包名白名单：仅允许 Gboard 与本模块自身调用，杜绝 shell/第三方应用盗用上游 API Key。 */
+    static boolean isAllowedCaller(String caller) {
+        return GBOARD_PKG.equals(caller) || MODULE_PKG.equals(caller);
+    }
+
+    static boolean isAllowedSelfTestCaller(String caller) {
+        return MODULE_PKG.equals(caller);
+    }
+
+    private static Bundle deniedBundle() {
+        Bundle denied = new Bundle();
+        denied.putString(EXTRA_STATUS, TaiyiVoiceRewriter.Status.SKIP_UNAUTHORIZED.name());
+        denied.putString(EXTRA_REASON, "caller_denied");
+        denied.putLong(EXTRA_LATENCY_MS, 0L);
+        return denied;
     }
 
     @Override
@@ -39,22 +60,15 @@ public final class VoicePolishProvider extends ContentProvider {
         if (ctx == null) return null;
 
         if (METHOD_REWRITE.equals(method)) {
-            String caller = getCallingPackage();
-            if (!XGboardModule.GBOARD.equals(caller)
-                    && !MODULE_PKG.equals(caller)
-                    && !"com.android.shell".equals(caller)
-                    && !"root".equals(caller)) {
-                Bundle denied = new Bundle();
-                denied.putString(EXTRA_STATUS, TaiyiVoiceRewriter.Status.SKIP_UNAUTHORIZED.name());
-                denied.putString(EXTRA_REASON, "caller_denied");
-                denied.putLong(EXTRA_LATENCY_MS, 0L);
-                return denied;
+            if (!isAllowedCaller(getCallingPackage())) {
+                return deniedBundle();
             }
             String rawText = extras != null ? extras.getString(EXTRA_RAW_TEXT, "") : "";
             String api = (arg != null && !arg.trim().isEmpty()) ? arg.trim() : TaiyiVoiceRewriter.DEFAULT_API;
-            TaiyiVoiceRewriter.Result r = TaiyiVoiceRewriter.rewrite(
-                    ctx, rawText, api, TaiyiVoiceRewriter.DEFAULT_TIMEOUT_MS);
+            VoicePolishConfig.Upstream upstream = VoicePolishConfig.getUpstream(ctx);
+            TaiyiVoiceRewriter.Result r = VoicePolishConfig.dispatchRewrite(ctx, rawText, api);
             Bundle out = new Bundle();
+            out.putString("upstream", upstream.id);
             out.putString(EXTRA_STATUS, r.status.name());
             out.putString(EXTRA_REASON, r.reason);
             out.putLong(EXTRA_LATENCY_MS, r.latencyMs);
@@ -65,13 +79,17 @@ public final class VoicePolishProvider extends ContentProvider {
         }
 
         if (METHOD_SELF_TEST.equals(method)) {
+            if (!isAllowedSelfTestCaller(getCallingPackage())) {
+                return deniedBundle();
+            }
             String api = (arg != null && !arg.trim().isEmpty()) ? arg.trim() : TaiyiVoiceRewriter.DEFAULT_API;
-            TaiyiVoiceRewriter.Result r = TaiyiVoiceRewriter.rewrite(
+            VoicePolishConfig.Upstream upstream = VoicePolishConfig.getUpstream(ctx);
+            TaiyiVoiceRewriter.Result r = VoicePolishConfig.dispatchRewrite(
                     ctx,
                     "嗯那个明天早上九点不对十点开会然后下午两点评审方案最后五点提交报告",
-                    api,
-                    TaiyiVoiceRewriter.DEFAULT_TIMEOUT_MS);
+                    api);
             Bundle out = new Bundle();
+            out.putString("upstream", upstream.id);
             out.putString("api", api);
             out.putString(EXTRA_STATUS, r.status.name());
             out.putString(EXTRA_REASON, r.reason);

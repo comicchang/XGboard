@@ -12,7 +12,7 @@ public final class VoiceUtteranceTracker {
 
     private static final int MAX_EXPANSION_FACTOR = 4;
     private static final int MAX_EXPANSION_SLACK = 80;
-    private static final int MIN_OVERLAP_ANCHOR = 12;
+    private static final int MIN_OVERLAP_ANCHOR = 64;
 
     private VoiceUtteranceTracker() { }
 
@@ -33,11 +33,10 @@ public final class VoiceUtteranceTracker {
             String currentBefore,
             int minChars,
             int maxChars) {
-        if (currentBefore == null || currentBefore.isEmpty()) {
+        if (baselineBefore == null || currentBefore == null || currentBefore.isEmpty()) {
             return null;
         }
-        String base = baselineBefore == null ? "" : baselineBefore;
-        String delta = computeDelta(base, currentBefore);
+        String delta = computeDelta(baselineBefore, currentBefore);
         if (delta == null || delta.isEmpty()) {
             return null;
         }
@@ -62,9 +61,11 @@ public final class VoiceUtteranceTracker {
                 return cur.substring(prefix.length());
             }
         }
-        if (base.length() >= 3000) {
-            int maxAnchor = Math.min(base.length(), cur.length());
-            for (int len = maxAnchor; len >= MIN_OVERLAP_ANCHOR; len--) {
+        if (base.length() >= 3000 && cur.length() == base.length()) {
+            // 仅在满窗左移（base/cur 同为满窗且至少半窗连续重叠）时提取最小尾部增量，
+            // 防止短锚点或非满窗文档误将已有正文当作新增语音删除。
+            int minAnchor = Math.max(MIN_OVERLAP_ANCHOR, base.length() / 2);
+            for (int len = base.length() - 1; len >= minAnchor; len--) {
                 String tail = base.substring(base.length() - len);
                 if (cur.startsWith(tail)) {
                     return cur.substring(len);
@@ -83,8 +84,8 @@ public final class VoiceUtteranceTracker {
             if (open < 0) break;
             int close = lower.indexOf("</think>", open + 7);
             if (close < 0) {
-                s = s.substring(0, open);
-                break;
+                // 未闭合 <think> 表示模型输出异常截断，整体判无效返回空串交由上层回落原文
+                return "";
             }
             s = s.substring(0, open) + s.substring(close + 8);
         }
@@ -118,5 +119,198 @@ public final class VoiceUtteranceTracker {
         return nowBeforeCursor.equals(snap.expectedBeforeCursor)
                 && nowBeforeCursor.endsWith(snap.utterance)
                 && snap.deleteCount == snap.utterance.length();
+    }
+
+    /**
+     * 合并流式 ASR 多段定稿（final）与尾部未定稿（interim）文本，避免重复拼接与纠错重叠。
+     */
+    public static String mergeAsrTranscript(String committedFinals, String latestInterim) {
+        String fin = committedFinals == null ? "" : committedFinals.trim();
+        String mid = latestInterim == null ? "" : latestInterim.trim();
+        if (fin.isEmpty()) return mid;
+        if (mid.isEmpty()) return fin;
+        if (fin.endsWith(mid) || fin.startsWith(mid)) return fin;
+        if (mid.startsWith(fin)) return mid;
+        // 识别流末段修正（如 fin="今天开会" / mid="今天在开会"）：若共享长前缀且新片段更完整，替换尾部重叠段
+        int commonPrefix = 0;
+        int minLen = Math.min(fin.length(), mid.length());
+        while (commonPrefix < minLen && fin.charAt(commonPrefix) == mid.charAt(commonPrefix)) {
+            commonPrefix++;
+        }
+        if (commonPrefix >= 2 && commonPrefix * 2 >= fin.length() && mid.length() >= fin.length()) {
+            return mid;
+        }
+        // 处理尾部与头部局部重叠（如 fin="明天下午" / mid="下午两点"）
+        int maxOverlap = Math.min(fin.length(), mid.length());
+        for (int k = maxOverlap; k >= 2; k--) {
+            if (fin.regionMatches(fin.length() - k, mid, 0, k)) {
+                return fin + mid.substring(k);
+            }
+        }
+        return joinSegment(fin, mid);
+    }
+
+    /**
+     * 提交 Rambler 全量草稿（INTENT_EDIT_HISTORY）前校验光标前文本未被用户在整理期间改写（如快打逗号/退格/移动光标）。
+     * 仅在发生 {@code windowSize} 长度截断窗口时允许后缀匹配，其余场景严格要求相等。
+     */
+    public static boolean isSurroundingStillIntact(
+            String snapshotBeforeCursor, String liveBeforeCursor, int windowSize) {
+        if (snapshotBeforeCursor == null || liveBeforeCursor == null) {
+            return false;
+        }
+        if (liveBeforeCursor.equals(snapshotBeforeCursor)) {
+            return true;
+        }
+        return windowSize > 0
+                && snapshotBeforeCursor.length() >= windowSize
+                && liveBeforeCursor.length() == windowSize
+                && snapshotBeforeCursor.endsWith(liveBeforeCursor);
+    }
+
+    /**
+     * 校验停麦至整理完成期间，光标后文本是否保持未变（与 {@link #isSurroundingStillIntact} 对称，
+     * 仅允许因 {@code getTextAfterCursor(windowSize)} 右截窗导致的前缀对齐）。
+     */
+    public static boolean isAfterCursorStillIntact(
+            String snapshotAfterCursor, String liveAfterCursor, int windowSize) {
+        if (snapshotAfterCursor == null || liveAfterCursor == null) {
+            return false;
+        }
+        if (liveAfterCursor.equals(snapshotAfterCursor)) {
+            return true;
+        }
+        return windowSize > 0
+                && snapshotAfterCursor.length() >= windowSize
+                && liveAfterCursor.length() == windowSize
+                && snapshotAfterCursor.startsWith(liveAfterCursor);
+    }
+
+    /**
+     * 当原本可走 fullDraft 路径但整理期间光标上下文发生轻微变化（如停麦后快打逗号）时，
+     * 判定能否安全降级为当前光标处 {@code commitText}：
+     * <ol>
+     *   <li>当前必须无选区（防止覆盖用户新选中的正文）；</li>
+     *   <li>光标后文仍与快照一致（防止光标移到前文某处错位插入）；</li>
+     *   <li>光标前文必须与快照一致或仅在末尾纯追加字符（如快打逗号/空格）。</li>
+     * </ol>
+     */
+    public static boolean canSafelyDirectCommitAfterDrift(
+            String snapshotBefore,
+            String snapshotAfter,
+            String liveBefore,
+            String liveAfter,
+            CharSequence liveSelected,
+            int beforeWin,
+            int afterWin) {
+        if (liveSelected != null && liveSelected.length() > 0) {
+            return false;
+        }
+        if (snapshotBefore == null || snapshotAfter == null || liveBefore == null || liveAfter == null) {
+            return false;
+        }
+        if (!isAfterCursorStillIntact(snapshotAfter, liveAfter, afterWin)) {
+            return false;
+        }
+        if (isSurroundingStillIntact(snapshotBefore, liveBefore, beforeWin)) {
+            return true;
+        }
+        // 仅允许非空基线在原光标末尾纯追加 <=8 个字符（如停麦后快打逗号/句号/空格），
+        // 严禁空基线恒真或用户已继续输入长段新文字后仍错位直插。
+        if (!snapshotBefore.isEmpty()
+                && liveBefore.length() > snapshotBefore.length()
+                && (liveBefore.length() - snapshotBefore.length()) <= 8
+                && liveBefore.startsWith(snapshotBefore)) {
+            return true;
+        }
+        if (beforeWin > 0 && snapshotBefore.length() >= beforeWin && liveBefore.length() == beforeWin) {
+            int minAnchor = Math.max(beforeWin - 8, MIN_OVERLAP_ANCHOR);
+            for (int len = beforeWin - 1; len >= minAnchor; len--) {
+                String tail = snapshotBefore.substring(snapshotBefore.length() - len);
+                if (liveBefore.startsWith(tail)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 判定 {@code directCommitOnly} 会话在提交时刻能否安全 {@code commitText}：
+     * 1. 必须拥有可验证的前后文快照且当前光标前后文未漂移（防止改选另一处同文本或移动光标后错位插入）；
+     * 2. 开麦时有选区则当前必须仍精确选中同一文本；开麦时无选区则当前必须无选区。
+     */
+    public static boolean canSafelyDirectCommitWhenDirectOnly(
+            boolean hasVerifiableContext,
+            String snapshotBefore,
+            String snapshotAfter,
+            String liveBefore,
+            String liveAfter,
+            int beforeWin,
+            int afterWin,
+            boolean hasInitialSelection,
+            String initialSelectedText,
+            CharSequence liveSelected) {
+        if (!hasVerifiableContext) {
+            return false;
+        }
+        if (!isSurroundingStillIntact(snapshotBefore, liveBefore, beforeWin)
+                || !isAfterCursorStillIntact(snapshotAfter, liveAfter, afterWin)) {
+            return false;
+        }
+        boolean hasLiveSel = liveSelected != null && liveSelected.length() > 0;
+        if (hasInitialSelection) {
+            if (!hasLiveSel) {
+                return false;
+            }
+            String initSel = initialSelectedText == null ? "" : initialSelectedText;
+            return !initSel.isEmpty() && initSel.equals(liveSelected.toString());
+        }
+        return !hasLiveSel;
+    }
+
+    /**
+     * 仿 Gboard {@code JetsonLiteHandler.g(Loxs, String)} 将整理后的新文本与光标前后上下文拼回完整草稿，
+     * 同时对中文/全角标点与 ASCII 标点边界避免强插多余空格，供 {@code AgenticDictationTextEditor} 原生 diff 上屏与撤销。
+     */
+    public static String stitchSurroundingText(String beforeCursor, String afterCursor, String dictated) {
+        String before = beforeCursor == null ? "" : beforeCursor;
+        String after = afterCursor == null ? "" : afterCursor;
+        String mid = dictated == null ? "" : dictated;
+        if (before.isEmpty() && after.isEmpty()) {
+            return mid;
+        }
+        String leftJoined = joinSegment(before, mid);
+        return joinSegment(leftJoined, after);
+    }
+
+    private static String joinSegment(String left, String right) {
+        if (left == null || left.isEmpty()) return right == null ? "" : right;
+        if (right == null || right.isEmpty()) return left;
+        char lc = left.charAt(left.length() - 1);
+        char rc = right.charAt(0);
+        if (Character.isWhitespace(lc) || Character.isWhitespace(rc)
+                || isNoSpaceBoundary(lc) || isNoSpaceBoundary(rc)
+                || isOpeningPunct(lc) || isClosingOrAttachPunct(rc)) {
+            return left + right;
+        }
+        return left + ' ' + right;
+    }
+
+    private static boolean isOpeningPunct(char c) {
+        return c == '(' || c == '[' || c == '{' || c == '"' || c == '\'' || c == '/' || c == '-';
+    }
+
+    private static boolean isClosingOrAttachPunct(char c) {
+        return c == ',' || c == '.' || c == '!' || c == '?' || c == ';' || c == ':'
+                || c == ')' || c == ']' || c == '}' || c == '%';
+    }
+
+    private static boolean isNoSpaceBoundary(char c) {
+        if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        if (c >= 0x3400 && c <= 0x4DBF) return true;
+        if (c >= 0x3000 && c <= 0x303F) return true;
+        if (c >= 0xFF00 && c <= 0xFFEF) return true;
+        return false;
     }
 }

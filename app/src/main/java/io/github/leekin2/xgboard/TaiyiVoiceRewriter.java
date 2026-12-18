@@ -187,7 +187,9 @@ public final class TaiyiVoiceRewriter {
                 messages.add(msgCtor.newInstance("system", DEFAULT_SYSTEM_PROMPT));
                 messages.add(msgCtor.newInstance("user", rawText));
 
-                int maxTokens = Math.min(Math.max(rawText.length() * 2 + 128, 256), 1024);
+                // 按输入规模留足冗余，使用 long 防乘法溢出并设安全上限 8192 避免异常超长文本阻塞端侧 NPU
+                long rawTokens = Math.max((long) rawText.length() * 2L + 256L, 512L);
+                int maxTokens = (int) Math.min(rawTokens, 8192L);
                 Object chatReq = chatReqCtor.newInstance(
                         api, messages, null, 0.1d, Integer.valueOf(maxTokens),
                         Boolean.FALSE, Boolean.FALSE);

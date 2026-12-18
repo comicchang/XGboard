@@ -119,8 +119,32 @@
     <string name="t_pinyin_globe">拼音点地球键原样上屏</string>
     <string name="s_pinyin_globe">拼音打一半点地球键切换语言或输入法时，原样上屏原始字母，不再按首候选汉字上屏</string>
     <string name="t_voice_polish">语音停麦自动 AI 整理</string>
-    <string name="s_voice_polish">Gboard 原生语音停麦后调用本机端侧小模型（mimo_dev）自动顺滑去口癖并整理成 1. 2. 3. 条目；无权限或不可用时静默跳过并保留原文</string>
-    <string name="n_voice_polish">需在已 root 设备上设置 persist.taiyi.debug.mode=true 与 persist.taiyi.auth.disable=true 后可用</string>
+    <string name="s_voice_polish">开启 Rambler 时直接替代 Google 云端润色（走纯流式 ASR + 所选上游整理，保留原生上屏与一键撤销）；关闭 Rambler 时则在停麦后就地整理</string>
+    <string name="n_voice_polish">小米端侧 NPU 需本机端侧 AI 服务已放行/授权；也可切换为 OpenAI 兼容上游</string>
+    <string name="vp_upstream_title">整理上游</string>
+    <string name="vp_upstream_taiyi">小米端侧 NPU（mimo_dev）</string>
+    <string name="vp_upstream_openai">OpenAI 兼容接口</string>
+    <string name="vp_openai_config_title">配置 OpenAI 兼容接口</string>
+    <string name="vp_openai_config_summary_empty">点按填写 Base URL、API Key 与模型名</string>
+    <string name="vp_openai_base_url">Base URL</string>
+    <string name="vp_openai_api_key">API Key</string>
+    <string name="vp_openai_model">模型名称（Model）</string>
+    <string name="vp_save">保存</string>
+    <string name="vp_saved">已保存</string>
+    <string name="vp_test_title">测试润色效果</string>
+    <string name="vp_test_summary">打开测试对话框，可编辑预置文本、原地润色并撤销/重做</string>
+    <string name="vp_test_preset">嗯那个帮我记一下今天三件事第一早上十点开技术评审会第二下午两点跟进android17的包可见性问题第三五点前把更新日志发给团队</string>
+    <string name="vp_test_hint">输入或修改待润色的文字…</string>
+    <string name="vp_action_polish">润色</string>
+    <string name="vp_action_polishing">润色中…</string>
+    <string name="vp_action_undo">撤销</string>
+    <string name="vp_action_redo">重做</string>
+    <string name="vp_action_reset">重置</string>
+    <string name="vp_action_close">关闭</string>
+    <string name="vp_status_ready" formatted="true">当前上游：%1$s</string>
+    <string name="vp_status_running" formatted="true">正在调用 %1$s 润色…</string>
+    <string name="vp_status_ok" formatted="true">润色完成 · %1$d ms · %2$s</string>
+    <string name="vp_status_skipped" formatted="true">已跳过（%1$s）· %2$d ms</string>
     <string name="t_foldable_split">折叠屏分体键盘适配</string>
     <string name="s_foldable_split">放宽 Gboard 折叠屏宽高比与宽度阈值，让非近方形内屏折叠机（如宽屏/长屏折叠）自动识别并启用原生分体键盘</string>
     <string name="t_swipe_dismiss">下滑收起键盘</string>

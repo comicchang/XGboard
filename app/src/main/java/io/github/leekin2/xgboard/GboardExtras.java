@@ -40,6 +40,11 @@ final class GboardExtras {
     private final XGboardModule module;
     private final SharedPreferences prefs;
     private volatile WeakReference<InputMethodService> activeIme = new WeakReference<>(null);
+    private volatile ApplicationInfo installedApp;
+    private volatile Map<String, Object> activeFlags = Collections.emptyMap();
+    private volatile boolean flagPrefsListening;
+    private final SharedPreferences.OnSharedPreferenceChangeListener flagPrefsListener =
+            (sp, key) -> refreshFlags();
 
     GboardExtras(XGboardModule module, SharedPreferences prefs) {
         this.module = module;
@@ -56,6 +61,8 @@ final class GboardExtras {
 
     void onWindowShown(InputMethodService ime) {
         attachIme(ime);
+        ensureFlagPrefsListener();
+        refreshFlags();
         refreshPadding();
     }
 
@@ -83,8 +90,27 @@ final class GboardExtras {
         return false;
     }
 
-    void install(ClassLoader loader, ApplicationInfo app) {
-        if (loader == null || app == null || app.sourceDir == null) return;
+    private void ensureFlagPrefsListener() {
+        if (flagPrefsListening) return;
+        SharedPreferences p = livePrefs();
+        if (p == null) return;
+        synchronized (this) {
+            if (flagPrefsListening) return;
+            try {
+                p.registerOnSharedPreferenceChangeListener(flagPrefsListener);
+                flagPrefsListening = true;
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    private void refreshFlags() {
+        ApplicationInfo app = installedApp;
+        if (app != null) {
+            activeFlags = buildFlagOverrides(app);
+        }
+    }
+
+    private Map<String, Object> buildFlagOverrides(ApplicationInfo app) {
         Map<String, Object> flags = new HashMap<>();
         if (on(Prefs.GRAMMAR)) flags.put("enable_grammar_checker", Boolean.TRUE);
         if (on(Prefs.INLINE)) {
@@ -124,8 +150,7 @@ final class GboardExtras {
                 "normal_keyboard_deadzone_bottom_inch"}) {
             flags.put(f, 0d);
         }
-        boolean aiWriting = on(Prefs.AI_WRITING, true);
-        if (aiWriting) {
+        if (on(Prefs.AI_WRITING, true)) {
             // Pixel's AI writing tools (proofread, rephrase, tones) through Gboard's own server,
             // which works without on-device Gemini Nano, for every keyboard language.
             for (String f : new String[] {"config_proofread", "writing_tools", "enable_writing_tools_cooperative_mode",
@@ -144,6 +169,14 @@ final class GboardExtras {
             flags.put("nga_lab_modeless_smartedit_regex_version", "v3");
             flags.put("writing_helper_supported_language_tags", "*");
             flags.put("llm_pc_supported_language_tags", "*");
+        } else {
+            // 关闭 AI 写作时显式压掉服务端灰度入口（与开启分支全部 boolean flag 一一对称），防止关开关后仍显示云端润色工具。
+            for (String f : new String[] {"config_proofread", "writing_tools", "enable_writing_tools_cooperative_mode",
+                    "writing_helper_on_selected_text", "writing_helper_enable_text_stylization_internal",
+                    "writing_helper", "enable_writing_tools_for_minors", "enable_nga_lab_modeless_smartedit",
+                    "enable_writing_tools_voice_commands", "enable_device_intelligence"}) {
+                flags.put(f, Boolean.FALSE);
+            }
         }
         if (on(Prefs.ADV_VOICE, true)) {
             // Pixel's advanced voice typing: automatic punctuation, voice editing, long dictation.
@@ -178,6 +211,15 @@ final class GboardExtras {
             if (on(Prefs.RAMBLER_VERBATIM)) {
                 flags.put("jetson_lite_skip_cleanup_byte_threshold", Long.MAX_VALUE);
             }
+        } else {
+            // 关闭 Rambler 时显式压掉服务端灰度下来的全部 Agentic Dictation / Jetson / 渐变条标志，
+            // 避免关开关后 Gboard 仍走整段云端缓冲润色。
+            for (String f : new String[] {"show_rambler_dict_settings", "enable_agentic_dictation",
+                    "config_agentic_dictation", "enable_jetson_in_toolbar",
+                    "rambler_motion_with_gradient_color", "agentic_dictation_spot_light2",
+                    "agentic_dictation_new_gi_motion", "enable_rambler_al_toolbar"}) {
+                flags.put(f, Boolean.FALSE);
+            }
         }
         if (on(Prefs.EMOJI_KITCHEN, true)) {
             flags.put("enable_transition_between_emoji_and_emoji_kitchen_browse", Boolean.TRUE);
@@ -206,14 +248,23 @@ final class GboardExtras {
                 flags.put(f, Boolean.TRUE);
             }
         }
+        return flags;
+    }
+
+    void install(ClassLoader loader, ApplicationInfo app) {
+        if (loader == null || app == null || app.sourceDir == null) return;
+        this.installedApp = app;
+        Map<String, Object> flags = buildFlagOverrides(app);
+        this.activeFlags = flags;
+        ensureFlagPrefsListener();
+        boolean aiWriting = on(Prefs.AI_WRITING, true);
         String stamp = cacheStamp(app);
         try (DexKitHolder dexkit = new DexKitHolder(app.sourceDir)) {
-            if (!flags.isEmpty()) {
-                try {
-                    hookFlags(loader, app, stamp, flags, dexkit);
-                } catch (Throwable failure) {
-                    module.error("hidden flags unavailable", failure);
-                }
+            // 始终安装 flag getter hook，确保启动时全关、运行中再打开开关时 activeFlags 仍可生效
+            try {
+                hookFlags(loader, app, stamp, dexkit);
+            } catch (Throwable failure) {
+                module.error("hidden flags unavailable", failure);
             }
             if (aiWriting) {
                 try {
@@ -295,7 +346,7 @@ final class GboardExtras {
 
     // ---------------------------------------------------------------- hidden flags
 
-    private void hookFlags(ClassLoader loader, ApplicationInfo app, String stamp, Map<String, Object> overrides,
+    private void hookFlags(ClassLoader loader, ApplicationInfo app, String stamp,
             DexKitHolder dexkit) throws Exception {
         Method getter = flagGetter(loader, app, stamp, dexkit);
         Field name = null;
@@ -309,12 +360,14 @@ final class GboardExtras {
         Field nameField = name;
         module.hook(getter, chain -> {
             Object result = chain.proceed();
-            if (result == null) return null;
             Object key = nameField.get(chain.getThisObject());
-            Object forced = key == null ? null : overrides.get(key);
-            return forced == null ? result : forcedValue((String) key, result, forced);
+            Map<String, Object> overrides = activeFlags;
+            Object forced = key == null || overrides == null ? null : overrides.get(key);
+            if (forced == null) return result;
+            if (result == null) return forced instanceof Boolean ? forced : null;
+            return forcedValue((String) key, result, forced);
         });
-        module.info("hidden flags ready: " + overrides.keySet() + " via "
+        module.info("hidden flags ready: " + activeFlags.keySet() + " via "
                 + getter.getDeclaringClass().getName() + "." + getter.getName());
     }
 
@@ -361,6 +414,7 @@ final class GboardExtras {
         if (reader == null) throw new IllegalStateException("writing tools handler reader not found");
         module.hook(reader, chain -> {
             Object result = chain.proceed();
+            if (!on(Prefs.AI_WRITING, true)) return result;
             return Integer.valueOf(1).equals(result) ? Integer.valueOf(2) : result;
         });
         module.info("writing tools entrance ready via "
@@ -472,6 +526,7 @@ final class GboardExtras {
         for (Constructor<?> c : target.checker.getDeclaredConstructors()) {
             module.hook(c, chain -> {
                 Object result = chain.proceed();
+                if (!on(Prefs.ADV_VOICE, true)) return result;
                 Object self = chain.getThisObject();
                 Object current = target.locales.get(self);
                 if (current instanceof Set<?> currentSet) {
@@ -489,6 +544,7 @@ final class GboardExtras {
             });
         }
         module.hook(target.engine, chain -> {
+            if (!on(Prefs.ADV_VOICE, true)) return chain.proceed();
             Object arg = chain.getArg(0);
             if (arg instanceof java.util.Locale && "tr".equals(((java.util.Locale) arg).getLanguage())) {
                 return Boolean.TRUE;
@@ -498,6 +554,7 @@ final class GboardExtras {
         if (hasDictationSplit) {
             module.hook(target.availability, chain -> {
                 Object result = chain.proceed();
+                if (!on(Prefs.ADV_VOICE, true)) return result;
                 Object lang = chain.getArg(1);
                 return isTurkishTag(lang) ? target.sbgAvailable : result;
             });
@@ -1011,6 +1068,7 @@ final class GboardExtras {
         Method setFilters = android.widget.TextView.class.getDeclaredMethod(
                 "setFilters", android.text.InputFilter[].class);
         module.hook(setFilters, chain -> {
+            if (!on(Prefs.TRANSLATE_UNLIMIT)) return chain.proceed();
             Object self = chain.getThisObject();
             if (self instanceof TextView tv && isTranslateEditText(tv)) {
                 Object arg = chain.getArg(0);
@@ -1061,6 +1119,7 @@ final class GboardExtras {
         Method get = impl.getDeclaredMethod("getBoolean", String.class, boolean.class);
         module.hook(get, chain -> {
             Object result = chain.proceed();
+            if (!on(Prefs.TRACKPAD)) return result;
             return "enable_scrub_move".equals(chain.getArg(0)) && Boolean.FALSE.equals(result) ? Boolean.TRUE : result;
         });
     }
@@ -1137,6 +1196,7 @@ final class GboardExtras {
     private void hookSwipeDismiss(ClassLoader loader) throws Exception {
         Method dispatch = ownDispatch(loader.loadClass(HOLDER));
         module.hook(dispatch, chain -> {
+            if (!on(Prefs.SWIPE_DISMISS)) return chain.proceed();
             View holder = (View) chain.getThisObject();
             MotionEvent event = (MotionEvent) chain.getArg(0);
             if (onHeaderTouch(holder, event)) return true;
@@ -1324,7 +1384,6 @@ final class GboardExtras {
 
     /** Gboard 输入事件入口：同时供 Shift + Backspace、数字/切面板触发与地球键切换触发复用。 */
     private void hookInputEvents(ClassLoader loader) throws Exception {
-        boolean shiftDelete = on(Prefs.SHIFT_DELETE);
         Method entry = null;
         Method dispatch = null;
         for (Class<?> c = loader.loadClass("com.android.inputmethod.latin.LatinIME");
@@ -1345,7 +1404,8 @@ final class GboardExtras {
         module.hook(entry, chain -> {
             Object event = chain.getArg(0);
             if (pinyinRawEnabled()) notePinyinRawTrigger(event, chain.getThisObject());
-            Object mapped = shiftDelete ? remap(event) : event;
+            boolean shiftDeleteNow = on(Prefs.SHIFT_DELETE);
+            Object mapped = shiftDeleteNow ? remap(event) : event;
             if (mapped == event) return chain.proceed();
             Object[] args = chain.getArgs().toArray();
             args[0] = mapped;
@@ -1357,9 +1417,12 @@ final class GboardExtras {
                 return chain.proceed();
             });
         }
-        if (!shiftDelete) return;
         Method touch = ownDispatch(loader.loadClass(INPUT_VIEW));
         module.hook(touch, chain -> {
+            if (!on(Prefs.SHIFT_DELETE)) {
+                shiftHeld = false;
+                return chain.proceed();
+            }
             MotionEvent e = (MotionEvent) chain.getArg(0);
             int masked = e == null ? -1 : e.getActionMasked();
             if (shiftHeld && (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_CANCEL)) {

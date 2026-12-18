@@ -51,6 +51,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -65,6 +68,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -97,6 +101,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -116,7 +121,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -324,6 +333,15 @@ class MainActivity : ComponentActivity() {
     private var language by mutableStateOf(AppLanguage.EN)
     private var res by mutableStateOf<Resources?>(null)
     private val ui by lazy { getSharedPreferences("xgboard_ui", Context.MODE_PRIVATE) }
+    private val polishExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "xgboard-polish-test").apply { isDaemon = true }
+    }
+    private var vpUpstream by mutableStateOf(VoicePolishConfig.Upstream.TAIYI_LOCAL)
+    private var vpOpenAiUrl by mutableStateOf(OpenAiVoiceRewriter.DEFAULT_BASE_URL)
+    private var vpOpenAiKey by mutableStateOf("")
+    private var vpOpenAiModel by mutableStateOf(OpenAiVoiceRewriter.DEFAULT_MODEL)
+    private var showVpOpenAiDialog by mutableStateOf(false)
+    private var showVpTestDialog by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -333,6 +351,7 @@ class MainActivity : ComponentActivity() {
         wtDismissed = ui.getBoolean("wt_warning_dismissed", false)
         useLanguage(AppLanguage.of(ui.getString("language", null)) ?: AppLanguage.forSystem())
         wtDeps = checkWritingToolsDeps(this)
+        loadVoicePolishConfig()
         stopObserving = ModuleService.observe { value -> onServiceChanged(value) }
         setContent {
             var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -345,6 +364,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         wtDeps = checkWritingToolsDeps(this)
+        loadVoicePolishConfig()
         try {
             sendBroadcast(Intent(VoicePolishHook.ACTION_VISIBILITY_PING).setPackage(XGboardModule.GBOARD))
         } catch (_: Throwable) { }
@@ -352,7 +372,42 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopObserving?.invoke()
+        polishExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun loadVoicePolishConfig() {
+        vpUpstream = VoicePolishConfig.getUpstream(this)
+        val cfg = VoicePolishConfig.getOpenAiSettings(this)
+        vpOpenAiUrl = cfg.baseUrl.ifEmpty { OpenAiVoiceRewriter.DEFAULT_BASE_URL }
+        vpOpenAiKey = cfg.apiKey
+        vpOpenAiModel = cfg.model.ifEmpty { OpenAiVoiceRewriter.DEFAULT_MODEL }
+    }
+
+    private fun chooseVpUpstream(u: VoicePolishConfig.Upstream) {
+        vpUpstream = u
+        VoicePolishConfig.setUpstream(this, u)
+    }
+
+    private fun vpUpstreamLabel(u: VoicePolishConfig.Upstream): String = when (u) {
+        VoicePolishConfig.Upstream.TAIYI_LOCAL -> s(R.string.vp_upstream_taiyi)
+        VoicePolishConfig.Upstream.OPENAI_COMPAT -> s(R.string.vp_upstream_openai)
+    }
+
+    private fun vpActiveUpstreamShort(): String = when (vpUpstream) {
+        VoicePolishConfig.Upstream.TAIYI_LOCAL -> s(R.string.vp_upstream_taiyi)
+        VoicePolishConfig.Upstream.OPENAI_COMPAT -> {
+            val m = vpOpenAiModel.ifBlank { OpenAiVoiceRewriter.DEFAULT_MODEL }
+            "${s(R.string.vp_upstream_openai)} · $m"
+        }
+    }
+
+    private fun vpOpenAiSummary(): String {
+        val url = vpOpenAiUrl.trim()
+        val mdl = vpOpenAiModel.trim()
+        if (url.isEmpty() || mdl.isEmpty()) return s(R.string.vp_openai_config_summary_empty)
+        val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("").ifEmpty { url }
+        return "$host · $mdl"
     }
 
     private fun applyLook(value: Look) {
@@ -836,6 +891,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        XVoicePolishOpenAiDialog()
+        XVoicePolishTestDialog()
     }
 
     /** Floating Home/Settings bar, as in XApps. */
@@ -936,16 +993,17 @@ class MainActivity : ComponentActivity() {
             startAction = { XRowIcon(icon, enabled) }, enabled = enabled, modifier = Modifier.semantics { role = Role.Switch })
     }
 
-    /** A switch; its dependent switches (and the glass sliders) fold under it, as in XApps. */
+    /** A switch; its dependent switches (and the glass sliders / voice polish options) fold under it, as in XApps. */
     @Composable
     private fun XToggleTree(t: Toggle) {
         val kids = children(t)
         val sliders = t.key == Prefs.GLASS
-        if (kids.isEmpty() && !sliders) {
+        val voicePolish = t.key == Prefs.VOICE_POLISH
+        if (kids.isEmpty() && !sliders && !voicePolish) {
             XToggle(t.icon, s(t.title), summary(t), bool(t), connected) { set(t, it) }
             return
         }
-        var open by rememberSaveable(t.key) { mutableStateOf(false) }
+        var open by rememberSaveable(t.key) { mutableStateOf(voicePolish) }
         val turn by animateFloatAsState(if (open) 180f else 0f, label = t.key)
         val on = bool(t)
         BasicComponent(
@@ -970,6 +1028,216 @@ class MainActivity : ComponentActivity() {
                     XSlider(Icons.Rounded.Grain, s(R.string.blur_strength), "", blurRadius(), 0..60, connected && on) { v, onFail ->
                         setInt(Prefs.GLASS_BLUR, v, true, onFail)
                     }
+                }
+                if (voicePolish) {
+                    XVoicePolishUpstreamRow()
+                    if (vpUpstream == VoicePolishConfig.Upstream.OPENAI_COMPAT) {
+                        ArrowPreference(
+                            title = s(R.string.vp_openai_config_title),
+                            summary = vpOpenAiSummary(),
+                            startAction = { XRowIcon(Icons.Rounded.Key) },
+                            onClick = { showVpOpenAiDialog = true })
+                    }
+                    ArrowPreference(
+                        title = s(R.string.vp_test_title),
+                        summary = s(R.string.vp_test_summary),
+                        startAction = { XRowIcon(Icons.Rounded.Science) },
+                        onClick = { showVpTestDialog = true })
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun XVoicePolishUpstreamRow() {
+        var open by remember { mutableStateOf(false) }
+        val options = VoicePolishConfig.Upstream.entries
+        Box {
+            ArrowPreference(
+                title = s(R.string.vp_upstream_title),
+                summary = vpUpstreamLabel(vpUpstream),
+                startAction = { XRowIcon(Icons.Rounded.Hub) },
+                onClick = { open = true })
+            WindowListPopup(show = open, onDismissRequest = { open = false }, alignment = PopupPositionProvider.Align.End) {
+                ListPopupColumn {
+                    options.forEachIndexed { index, item ->
+                        DropdownImpl(
+                            text = vpUpstreamLabel(item),
+                            optionSize = options.size,
+                            isSelected = item == vpUpstream,
+                            index = index,
+                            onSelectedIndexChange = { open = false; chooseVpUpstream(options[it]) })
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun XStyledInput(
+        label: String,
+        value: String,
+        onValueChange: (String) -> Unit,
+        singleLine: Boolean = true,
+        minLines: Int = 1,
+        maxLines: Int = if (singleLine) 1 else 8,
+        placeholder: String = "",
+        secret: Boolean = false,
+        enabled: Boolean = true,
+    ) {
+        val colors = MiuixTheme.colorScheme
+        Column(Modifier.fillMaxWidth()) {
+            if (label.isNotEmpty()) {
+                XText(label, fontSize = 12.sp, color = colors.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(bottom = 4.dp))
+            }
+            Box(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceContainerHighest)
+                    .border(1.dp, colors.outline.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    XText(placeholder, fontSize = 14.sp, color = colors.onSurfaceVariantSummary.copy(alpha = 0.6f))
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    enabled = enabled,
+                    singleLine = singleLine,
+                    minLines = minLines,
+                    maxLines = maxLines,
+                    textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp, lineHeight = 20.sp),
+                    cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = if (secret) {
+                        KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                    } else KeyboardOptions.Default,
+                    visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                    modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    @Composable
+    private fun XVoicePolishOpenAiDialog() {
+        var urlDraft by remember(showVpOpenAiDialog) { mutableStateOf(vpOpenAiUrl) }
+        var keyDraft by remember(showVpOpenAiDialog) { mutableStateOf(vpOpenAiKey) }
+        var modelDraft by remember(showVpOpenAiDialog) { mutableStateOf(vpOpenAiModel) }
+        WindowDialog(
+            show = showVpOpenAiDialog,
+            title = s(R.string.vp_openai_config_title),
+            onDismissRequest = { showVpOpenAiDialog = false }
+        ) {
+            Column {
+                XStyledInput(s(R.string.vp_openai_base_url), urlDraft, { urlDraft = it },
+                    placeholder = OpenAiVoiceRewriter.DEFAULT_BASE_URL)
+                Spacer(Modifier.height(10.dp))
+                XStyledInput(s(R.string.vp_openai_api_key), keyDraft, { keyDraft = it },
+                    placeholder = "sk-...", secret = true)
+                Spacer(Modifier.height(10.dp))
+                XStyledInput(s(R.string.vp_openai_model), modelDraft, { modelDraft = it },
+                    placeholder = OpenAiVoiceRewriter.DEFAULT_MODEL)
+                Spacer(Modifier.height(20.dp))
+                Row {
+                    TextButton(s(R.string.cancel), { showVpOpenAiDialog = false }, Modifier.weight(1f))
+                    Spacer(Modifier.size(12.dp))
+                    TextButton(s(R.string.vp_save), {
+                        VoicePolishConfig.saveOpenAiSettings(this@MainActivity, urlDraft, keyDraft, modelDraft)
+                        loadVoicePolishConfig()
+                        showVpOpenAiDialog = false
+                        toast(s(R.string.vp_saved))
+                    }, Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun XVoicePolishTestDialog() {
+        val preset = s(R.string.vp_test_preset)
+        val history = remember(showVpTestDialog, preset) { VoicePolishHistory(preset) }
+        var text by remember(showVpTestDialog, preset) { mutableStateOf(history.text) }
+        var canUndo by remember(showVpTestDialog) { mutableStateOf(false) }
+        var canRedo by remember(showVpTestDialog) { mutableStateOf(false) }
+        var running by remember(showVpTestDialog) { mutableStateOf(false) }
+        var testSeq by remember(showVpTestDialog) { mutableIntStateOf(0) }
+        var statusLine by remember(showVpTestDialog, vpUpstream, vpOpenAiModel) {
+            mutableStateOf(s(R.string.vp_status_ready, vpActiveUpstreamShort()))
+        }
+        fun syncHistory() {
+            text = history.text
+            canUndo = history.canUndo()
+            canRedo = history.canRedo()
+        }
+        WindowDialog(
+            show = showVpTestDialog,
+            title = s(R.string.vp_test_title),
+            onDismissRequest = { if (!running) showVpTestDialog = false }
+        ) {
+            Column {
+                XText(statusLine, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Spacer(Modifier.height(10.dp))
+                XStyledInput(
+                    label = "",
+                    value = text,
+                    onValueChange = {
+                        history.onUserEdit(it)
+                        syncHistory()
+                    },
+                    singleLine = false,
+                    minLines = 5,
+                    maxLines = 9,
+                    placeholder = s(R.string.vp_test_hint),
+                    enabled = !running)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(s(R.string.vp_action_undo), {
+                        if (history.undo()) syncHistory()
+                    }, Modifier.weight(1f), enabled = canUndo && !running)
+                    TextButton(s(R.string.vp_action_redo), {
+                        if (history.redo()) syncHistory()
+                    }, Modifier.weight(1f), enabled = canRedo && !running)
+                    TextButton(s(R.string.vp_action_reset), {
+                        history.resetToPreset(preset)
+                        syncHistory()
+                        statusLine = s(R.string.vp_status_ready, vpActiveUpstreamShort())
+                    }, Modifier.weight(1f), enabled = !running && text != preset)
+                }
+                Spacer(Modifier.height(12.dp))
+                Row {
+                    TextButton(s(R.string.vp_action_close), { showVpTestDialog = false },
+                        Modifier.weight(1f), enabled = !running)
+                    Spacer(Modifier.size(12.dp))
+                    TextButton(
+                        text = if (running) s(R.string.vp_action_polishing) else s(R.string.vp_action_polish),
+                        onClick = {
+                            val input = text
+                            if (running || input.isBlank()) return@TextButton
+                            val upstreamLabel = vpActiveUpstreamShort()
+                            val mySeq = ++testSeq
+                            running = true
+                            statusLine = s(R.string.vp_status_running, upstreamLabel)
+                            polishExecutor.execute {
+                                val r = VoicePolishConfig.dispatchRewrite(
+                                    this@MainActivity, input, TaiyiVoiceRewriter.DEFAULT_API)
+                                runOnUiThread {
+                                    if (isDestroyed || isFinishing || !showVpTestDialog || testSeq != mySeq) return@runOnUiThread
+                                    running = false
+                                    if (r.isOk) {
+                                        history.applyPolish(r.text)
+                                        syncHistory()
+                                        statusLine = s(R.string.vp_status_ok, r.latencyMs, upstreamLabel)
+                                    } else {
+                                        val detail = if (r.reason.isNullOrEmpty()) r.status.name else r.reason
+                                        statusLine = s(R.string.vp_status_skipped, detail, r.latencyMs)
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = !running && text.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColorsPrimary())
                 }
             }
         }
@@ -1146,11 +1414,25 @@ class MainActivity : ComponentActivity() {
                                 val visible = g.items.filterNot(::hiddenByBar)
                                 val glass = g.items === GLASS
                                 val keyboard = g.items === KEYBOARD
+                                val extras = g.items === EXTRAS
                                 val showClipLimit = g.items === CLIPBOARD && barOn()
-                                val count = visible.size + if (glass) 2 else if (keyboard || showClipLimit) 1 else 0
+                                val vpExtraRows = if (extras) {
+                                    if (vpUpstream == VoicePolishConfig.Upstream.OPENAI_COMPAT) 3 else 2
+                                } else 0
+                                val count = visible.size + vpExtraRows + if (glass) 2 else if (keyboard || showClipLimit) 1 else 0
                                 MGroup(s(g.title)) {
                                     visible.forEachIndexed { i, t ->
                                         MToggle(i, count, t.icon, s(t.title), summary(t), bool(t), connected && parentOn(t)) { set(t, it) }
+                                    }
+                                    if (extras) {
+                                        var idx = visible.size
+                                        MVoicePolishUpstreamRow(idx++, count)
+                                        if (vpUpstream == VoicePolishConfig.Upstream.OPENAI_COMPAT) {
+                                            MRow(idx++, count, Icons.Rounded.Key, s(R.string.vp_openai_config_title),
+                                                vpOpenAiSummary()) { showVpOpenAiDialog = true }
+                                        }
+                                        MRow(idx, count, Icons.Rounded.Science, s(R.string.vp_test_title),
+                                            s(R.string.vp_test_summary)) { showVpTestDialog = true }
                                     }
                                     if (showClipLimit) MClipboardLimitRow(visible.size, count)
                                     if (keyboard) MSlider(visible.size, count, Icons.Rounded.VerticalAlignTop, s(R.string.padding_title), " dp",
@@ -1200,6 +1482,153 @@ class MainActivity : ComponentActivity() {
             text = { MText(s(R.string.soft_message)) },
             confirmButton = { MTextButton(onClick = { confirmReboot = false; softReboot() }) { MText(s(R.string.soft_confirm)) } },
             dismissButton = { MTextButton(onClick = { confirmReboot = false }) { MText(s(R.string.cancel)) } })
+        MVoicePolishOpenAiDialog()
+        MVoicePolishTestDialog()
+    }
+
+    @Composable
+    private fun MVoicePolishUpstreamRow(index: Int, count: Int) {
+        var open by remember { mutableStateOf(false) }
+        val options = VoicePolishConfig.Upstream.entries
+        Box {
+            MRow(index, count, Icons.Rounded.Hub, s(R.string.vp_upstream_title), vpUpstreamLabel(vpUpstream)) { open = true }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                options.forEach { item ->
+                    DropdownMenuItem(
+                        text = { MText(vpUpstreamLabel(item)) },
+                        onClick = { open = false; chooseVpUpstream(item) },
+                        trailingIcon = if (item == vpUpstream) { { MIcon(Icons.Rounded.Check, null) } } else null)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun MVoicePolishOpenAiDialog() {
+        if (!showVpOpenAiDialog) return
+        var urlDraft by remember(showVpOpenAiDialog) { mutableStateOf(vpOpenAiUrl) }
+        var keyDraft by remember(showVpOpenAiDialog) { mutableStateOf(vpOpenAiKey) }
+        var modelDraft by remember(showVpOpenAiDialog) { mutableStateOf(vpOpenAiModel) }
+        AlertDialog(
+            onDismissRequest = { showVpOpenAiDialog = false },
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { MText(s(R.string.vp_openai_config_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = urlDraft, onValueChange = { urlDraft = it },
+                        label = { MText(s(R.string.vp_openai_base_url)) },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = keyDraft, onValueChange = { keyDraft = it },
+                        label = { MText(s(R.string.vp_openai_api_key)) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = modelDraft, onValueChange = { modelDraft = it },
+                        label = { MText(s(R.string.vp_openai_model)) },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                MTextButton(onClick = {
+                    VoicePolishConfig.saveOpenAiSettings(this@MainActivity, urlDraft, keyDraft, modelDraft)
+                    loadVoicePolishConfig()
+                    showVpOpenAiDialog = false
+                    toast(s(R.string.vp_saved))
+                }) { MText(s(R.string.vp_save)) }
+            },
+            dismissButton = {
+                MTextButton(onClick = { showVpOpenAiDialog = false }) { MText(s(R.string.cancel)) }
+            })
+    }
+
+    @Composable
+    private fun MVoicePolishTestDialog() {
+        if (!showVpTestDialog) return
+        val preset = s(R.string.vp_test_preset)
+        val history = remember(showVpTestDialog, preset) { VoicePolishHistory(preset) }
+        var text by remember(showVpTestDialog, preset) { mutableStateOf(history.text) }
+        var canUndo by remember(showVpTestDialog) { mutableStateOf(false) }
+        var canRedo by remember(showVpTestDialog) { mutableStateOf(false) }
+        var running by remember(showVpTestDialog) { mutableStateOf(false) }
+        var testSeq by remember(showVpTestDialog) { mutableIntStateOf(0) }
+        var statusLine by remember(showVpTestDialog, vpUpstream, vpOpenAiModel) {
+            mutableStateOf(s(R.string.vp_status_ready, vpActiveUpstreamShort()))
+        }
+        fun syncHistory() {
+            text = history.text
+            canUndo = history.canUndo()
+            canRedo = history.canRedo()
+        }
+        AlertDialog(
+            onDismissRequest = { if (!running) showVpTestDialog = false },
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { MText(s(R.string.vp_test_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MText(statusLine, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = {
+                            history.onUserEdit(it)
+                            syncHistory()
+                        },
+                        enabled = !running,
+                        minLines = 5,
+                        maxLines = 9,
+                        placeholder = { MText(s(R.string.vp_test_hint)) },
+                        modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MTextButton(onClick = { if (history.undo()) syncHistory() },
+                            enabled = canUndo && !running) { MText(s(R.string.vp_action_undo)) }
+                        MTextButton(onClick = { if (history.redo()) syncHistory() },
+                            enabled = canRedo && !running) { MText(s(R.string.vp_action_redo)) }
+                        MTextButton(onClick = {
+                            history.resetToPreset(preset)
+                            syncHistory()
+                            statusLine = s(R.string.vp_status_ready, vpActiveUpstreamShort())
+                        }, enabled = !running && text != preset) { MText(s(R.string.vp_action_reset)) }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val input = text
+                        if (running || input.isBlank()) return@Button
+                        val upstreamLabel = vpActiveUpstreamShort()
+                        val mySeq = ++testSeq
+                        running = true
+                        statusLine = s(R.string.vp_status_running, upstreamLabel)
+                        polishExecutor.execute {
+                            val r = VoicePolishConfig.dispatchRewrite(
+                                this@MainActivity, input, TaiyiVoiceRewriter.DEFAULT_API)
+                            runOnUiThread {
+                                if (isDestroyed || isFinishing || !showVpTestDialog || testSeq != mySeq) return@runOnUiThread
+                                running = false
+                                if (r.isOk) {
+                                    history.applyPolish(r.text)
+                                    syncHistory()
+                                    statusLine = s(R.string.vp_status_ok, r.latencyMs, upstreamLabel)
+                                } else {
+                                    val detail = if (r.reason.isNullOrEmpty()) r.status.name else r.reason
+                                    statusLine = s(R.string.vp_status_skipped, detail, r.latencyMs)
+                                }
+                            }
+                        }
+                    },
+                    enabled = !running && text.isNotBlank()
+                ) { MText(if (running) s(R.string.vp_action_polishing) else s(R.string.vp_action_polish)) }
+            },
+            dismissButton = {
+                MTextButton(onClick = { showVpTestDialog = false }, enabled = !running) {
+                    MText(s(R.string.vp_action_close))
+                }
+            })
     }
 
     @Composable
