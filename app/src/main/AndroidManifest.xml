@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="com.xiaomi.aiservice.permission.AI_ABILITY" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries>
         <package android:name="com.google.android.aicore" />
         <package android:name="com.google.android.inputmethod.latin" />
@@ -23,9 +24,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 暂时搁置本地 LLM 语音润色，改由 xgboard-doubao 接管语音输入
         <provider
             android:name=".VoicePolishProvider"
             android:authorities="io.github.leekin2.xgboard.voicepolish"
             android:exported="true" />
+        <receiver
+            android:name=".VoicePolishWakeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        -->
     </application>
 </manifest>

@@ -37,6 +37,8 @@ final class RamblerSessionState {
     private boolean cancelled;
     private boolean nativeFallback;
     private boolean erroredNoTranscript;
+    private boolean previewShown;
+    private String lastPreviewText = "";
 
     RamblerSessionState(
             int id,
@@ -128,6 +130,27 @@ final class RamblerSessionState {
         return transcriptionDelivered;
     }
 
+    synchronized boolean hasPreviewShown() {
+        return previewShown;
+    }
+
+    synchronized String getLastPreviewText() {
+        return lastPreviewText;
+    }
+
+    /** 记录说话期间已通过 setComposingText 展示在光标处的实时候选文本。 */
+    synchronized void markPreviewShown(String text) {
+        if (text != null && !text.isEmpty()) {
+            this.previewShown = true;
+            this.lastPreviewText = text;
+        }
+    }
+
+    synchronized void clearPreviewState() {
+        this.previewShown = false;
+        this.lastPreviewText = "";
+    }
+
     synchronized void markNativeFallback() {
         nativeFallback = true;
     }
@@ -166,8 +189,9 @@ final class RamblerSessionState {
         boolean hasFinal = finalPart != null && !finalPart.isEmpty();
         boolean hasInterim = interimPart != null && !interimPart.isEmpty();
         if (hasFinal) {
-            String merged = VoiceUtteranceTracker.mergeAsrTranscript(
-                    finalChunks.toString(), finalPart);
+            // 已定稿段落严格顺序累积，绝不因前两字巧合撞前缀而冲掉前序停顿段
+            String merged = VoiceUtteranceTracker.appendAsrSegment(
+                    finalChunks.toString(), finalPart, true);
             finalChunks.setLength(0);
             finalChunks.append(merged);
             latestInterim = "";
@@ -184,7 +208,7 @@ final class RamblerSessionState {
     }
 
     synchronized String buildRawTranscript() {
-        return VoiceUtteranceTracker.mergeAsrTranscript(finalChunks.toString(), latestInterim);
+        return VoiceUtteranceTracker.appendAsrSegment(finalChunks.toString(), latestInterim, true);
     }
 
     synchronized boolean hasTranscript() {

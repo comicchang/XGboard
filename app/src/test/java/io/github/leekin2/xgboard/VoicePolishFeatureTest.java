@@ -149,7 +149,7 @@ public final class VoicePolishFeatureTest {
         // 7. RamblerSessionState 状态机：正常单包共存 final+interim -> 恰好一次 j + 一次 i
         RamblerSessionState s1 = new RamblerSessionState(1, "pkg#1", "cb1", "前文", "");
         s1.onAsrSegments("第一句", "第二句", "rawObj");
-        check("第一句第二句".equals(s1.buildRawTranscript()), "same-packet final+interim preserved");
+        check("第一句，第二句".equals(s1.buildRawTranscript()), "same-packet final+interim preserved with pause punct");
         check("rawObj".equals(s1.getLastRawAaks()), "raw fallback saved");
         check(s1.tryClaimFinish(), "first claim succeeds");
         check(!s1.tryClaimFinish(), "second claim rejected");
@@ -177,7 +177,7 @@ public final class VoicePolishFeatureTest {
         check(s3.tryAttachRetry("cb3b", "pkg#1", "前文", "后文", false), "retry attaches on same editor and context");
         check("cb3b".equals(s3.getRealCb()), "retry updates callback");
         s3.onAsrSegments("后半句", "", "raw3b");
-        check("已说前半句后半句".equals(s3.buildRawTranscript()), "retry preserves prior finals");
+        check("已说前半句，后半句".equals(s3.buildRawTranscript()), "retry preserves prior finals with pause punct");
         check(!s3.tryAttachRetry("cb3c", "pkg#2", "前文", "后文", false), "retry rejects different editor");
         check(!s3.tryAttachRetry("cb3d", "pkg#1", "改过的前文", "后文", false), "retry rejects changed beforeCursor");
         check(!s3.tryAttachRetry("cb3e", "pkg#1", "前文", "后文", true), "retry rejects changed directCommitOnly");
@@ -325,6 +325,239 @@ public final class VoicePolishFeatureTest {
         check(!s11.deliverStopOnlyOnce(i11::incrementAndGet), "silent cancel blocks extra stop");
         check(j11.get() == 0 && i11.get() == 0, "zero callbacks after silent cancel");
 
+        // 21. 豆包同款实时候选预览：状态机与输入框锚点匹配（含润色期快打逗号与用户改字保护）
+        RamblerSessionState s12 = new RamblerSessionState(12, "pkg#1", "cb12", "前文：", "后文", false);
+        check(!s12.hasPreviewShown() && "".equals(s12.getLastPreviewText()), "preview initially empty");
+        s12.markPreviewShown("今天下午开会");
+        check(s12.hasPreviewShown() && "今天下午开会".equals(s12.getLastPreviewText()), "preview recorded");
+        VoiceUtteranceTracker.PreviewMatch mIntact = VoiceUtteranceTracker.matchLivePreviewState(
+                "前文：", "今天下午开会", "前文：今天下午开会", 4000);
+        check(mIntact.kind == VoiceUtteranceTracker.PreviewMatch.Kind.INTACT, "exact preview matches INTACT");
+        VoiceUtteranceTracker.PreviewMatch mEmptyBase = VoiceUtteranceTracker.matchLivePreviewState(
+                "", "今天下午开会", "今天下午开会", 4000);
+        check(mEmptyBase.kind == VoiceUtteranceTracker.PreviewMatch.Kind.INTACT, "empty base preview matches INTACT");
+        VoiceUtteranceTracker.PreviewMatch mComma = VoiceUtteranceTracker.matchLivePreviewState(
+                "前文：", "今天下午开会", "前文：今天下午开会，", 4000);
+        check(mComma.kind == VoiceUtteranceTracker.PreviewMatch.Kind.TRAILING_TYPED
+                && "，".equals(mComma.trailingTyped), "fast comma after preview matches TRAILING_TYPED");
+        VoiceUtteranceTracker.PreviewMatch mEmptyBaseComma = VoiceUtteranceTracker.matchLivePreviewState(
+                "", "今天下午开会", "今天下午开会。", 4000);
+        check(mEmptyBaseComma.kind == VoiceUtteranceTracker.PreviewMatch.Kind.TRAILING_TYPED
+                && "。".equals(mEmptyBaseComma.trailingTyped), "empty base fast period matches TRAILING_TYPED");
+        VoiceUtteranceTracker.PreviewMatch mEdited = VoiceUtteranceTracker.matchLivePreviewState(
+                "前文：", "今天下午开会", "前文：今天上午开会", 4000);
+        check(mEdited.kind == VoiceUtteranceTracker.PreviewMatch.Kind.DRIFTED, "user edited preview returns DRIFTED");
+        VoiceUtteranceTracker.PreviewMatch mLongTrail = VoiceUtteranceTracker.matchLivePreviewState(
+                "前文：", "今天下午开会", "前文：今天下午开会用户自己接着打了很长一段超过八字", 4000);
+        check(mLongTrail.kind == VoiceUtteranceTracker.PreviewMatch.Kind.DRIFTED, "long trailing typing returns DRIFTED");
+        s12.clearPreviewState();
+        check(!s12.hasPreviewShown() && "".equals(s12.getLastPreviewText()), "preview cleared");
+
+        // 22. Gboard 18.8.4 混淆布局（Laaxb 大写 J/O/R + Lpgr 字段直读 + RawMessageInfo 发现 + ensureMutable）
+        testRamblerProtoBridge1884Layout();
+
+        // 23. 多段长停顿安全拼接：绝不因开头撞前缀冲掉前段，无标点中文段间自动补逗号，已有标点不重复
+        check("今天天气，今天下午开会".equals(
+                VoiceUtteranceTracker.appendAsrSegment("今天天气", "今天下午开会", true)),
+                "shared prefix across pause never overwrites prior final");
+        check("今天天气挺好的，今天".equals(
+                VoiceUtteranceTracker.appendAsrSegment("今天天气挺好的", "今天", true)),
+                "short next segment matching prior prefix never dropped");
+        check("今天天气不错。明天也很好".equals(
+                VoiceUtteranceTracker.appendAsrSegment("今天天气不错。", "明天也很好", true)),
+                "existing punctuation does not duplicate comma");
+        check("今天天气挺好的明天也很好".equals(
+                VoiceUtteranceTracker.appendAsrSegment("今天天气挺好的", "今天天气挺好的明天也很好", true)),
+                "cumulative full-prefix interim deduplicates cleanly");
+
         System.out.println("VoicePolishFeatureTest: ALL " + passed + " ASSERTIONS PASSED");
+    }
+
+    // 模拟 Gboard 18.8.4 的 GeneratedMessageLite / Builder / SurroundingText / VoiceInputParams 混淆布局
+    private static void testRamblerProtoBridge1884Layout() {
+        RamblerProtoBridge bridge = RamblerProtoBridge.resolve(MockKtv1884.class, MockAbhz1884.class);
+        check(bridge != null, "bridge resolves 18.8.4 layout with J/O/R and field-based Lpgr");
+
+        MockPgr1884 sur = new MockPgr1884("前文[选中]后文", 2, 6);
+        java.io.ByteArrayInputStream stream = new java.io.ByteArrayInputStream(new byte[]{1, 2, 3});
+        MockKtv1884 req = new MockKtv1884(
+                null, null, "zh-CN", "", sur,
+                false, false, false, false, null,
+                false, false, true, null);
+        req.a = stream;
+
+        check(bridge.isJetsonRequest(req), "detects jetsonVoiceInput=true");
+        RamblerProtoBridge.SurroundingSnapshot snap = bridge.readSurroundingSnapshot(req);
+        check(snap != null && "前文".equals(snap.beforeCursor)
+                && "后文".equals(snap.afterCursor)
+                && snap.hasSelection
+                && "[选中]".equals(snap.selectedText), "reads Lpgr fields accurately");
+
+        try {
+            Object cloned = bridge.cloneAsPlainAsr(req);
+            check(!bridge.isJetsonRequest(cloned), "cloned plain ASR has jetsonVoiceInput=false");
+            check(((MockKtv1884) cloned).a == stream, "cloned plain ASR preserves InputStream field a");
+
+            Object built = bridge.buildJetsonFinalTranscription("整理后的完整草稿");
+            RamblerProtoBridge.AsrExtraction ext = bridge.extractAsr(built);
+            check(ext.ok && "整理后的完整草稿".equals(ext.finalText) && ext.interimText.isEmpty(),
+                    "18.8.4 proto build & extract roundtrip ok");
+        } catch (Exception e) {
+            throw new AssertionError("18.8.4 bridge test threw: " + e, e);
+        }
+    }
+
+    static final class MockPgr1884 {
+        final CharSequence b;
+        final int c;
+        final int d;
+
+        MockPgr1884(CharSequence text, int selStart, int selEnd) {
+            this.b = text;
+            this.c = selStart;
+            this.d = selEnd;
+        }
+    }
+
+    static final class MockKtv1884 {
+        java.io.InputStream a;
+        final Object b;
+        final java.util.Collection<?> c;
+        final String d;
+        final String e;
+        final MockPgr1884 f;
+        final boolean g, h, i, j;
+        final Object k;
+        final boolean l, m, n;
+        final Object o;
+
+        MockKtv1884(Object b, java.util.Collection<?> c, String d, String e, MockPgr1884 f,
+                boolean g, boolean h, boolean i, boolean j, Object k,
+                boolean l, boolean m, boolean n, Object o) {
+            this.b = b; this.c = c; this.d = d; this.e = e; this.f = f;
+            this.g = g; this.h = h; this.i = i; this.j = j; this.k = k;
+            this.l = l; this.m = m; this.n = n; this.o = o;
+        }
+    }
+
+    static abstract class MockMsgBase1884 {
+        boolean mutable = true;
+        protected abstract Object a(int op, Object arg);
+        protected abstract MockMsgBase1884 copyFrom(MockMsgBase1884 src);
+        public final MockBuilder1884 n() {
+            return new MockBuilder1884(this);
+        }
+    }
+
+    static final class MockBuilder1884 {
+        public final MockMsgBase1884 a;
+        public MockMsgBase1884 b;
+
+        MockBuilder1884(MockMsgBase1884 def) {
+            this.a = def;
+            this.b = (MockMsgBase1884) def.a(4, null);
+        }
+
+        // 模拟 R8 合并 Builder 后同签名方法碰撞：aj(MockAbid1884) 归属他类，强转抛 ClassCastException
+        public final void aj(MockAbid1884 unused) {
+            throw new ClassCastException("MockOtherProto");
+        }
+
+        // build() -> J()
+        public final MockMsgBase1884 J() {
+            this.b.mutable = false;
+            return this.b;
+        }
+
+        // clear() -> R()（验证探针不会误选 clear）
+        public final void R() {
+            this.b = (MockMsgBase1884) this.a.a(4, null);
+        }
+
+        // copyOnWrite() -> O()
+        public final void O() {
+            if (!this.b.mutable) {
+                this.b = this.a.copyFrom(this.b);
+                this.b.mutable = true;
+            }
+        }
+    }
+
+    static final class MockRawInfo1884 {
+        final Object[] objs;
+        MockRawInfo1884(Object[] objs) { this.objs = objs; }
+    }
+
+    static final class MockAbic1884 extends MockMsgBase1884 {
+        public static final MockAbic1884 a = new MockAbic1884();
+        public int b;
+        public int c;
+        public String d = "";
+
+        @Override
+        protected Object a(int op, Object arg) {
+            if (op == 4) return new MockAbic1884();
+            return null;
+        }
+
+        @Override
+        protected MockMsgBase1884 copyFrom(MockMsgBase1884 src) {
+            MockAbic1884 o = (MockAbic1884) src;
+            MockAbic1884 n = new MockAbic1884();
+            // 模拟真实 Protobuf Schema.mergeFrom：仅当 bitField 置位时才复制对应字段
+            if ((o.b & 1) != 0) { n.b |= 1; n.c = o.c; }
+            if ((o.b & 8) != 0) { n.b |= 8; n.d = o.d; }
+            return n;
+        }
+    }
+
+    static final class MockAbid1884 extends MockMsgBase1884 {
+        public static final MockAbid1884 a = new MockAbid1884();
+        public int b;
+        public String c = "";
+        public boolean d;
+        public double g;
+        public MockAbic1884 j;
+
+        @Override
+        protected Object a(int op, Object arg) {
+            if (op == 4) return new MockAbid1884();
+            return null;
+        }
+
+        @Override
+        protected MockMsgBase1884 copyFrom(MockMsgBase1884 src) {
+            MockAbid1884 o = (MockAbid1884) src;
+            MockAbid1884 n = new MockAbid1884();
+            n.b = o.b; n.c = o.c; n.d = o.d; n.g = o.g; n.j = o.j;
+            return n;
+        }
+    }
+
+    @SuppressWarnings("rawtypes")
+    static final class MockAbhz1884 extends MockMsgBase1884 {
+        public static final MockAbhz1884 a = new MockAbhz1884();
+        public java.util.List b = java.util.Collections.emptyList();
+
+        public final void b() {
+            if (!(this.b instanceof java.util.ArrayList)) {
+                this.b = new java.util.ArrayList(this.b);
+            }
+        }
+
+        @Override
+        protected Object a(int op, Object arg) {
+            if (op == 2) return new MockRawInfo1884(new Object[]{"b", MockAbid1884.class});
+            if (op == 4) return new MockAbhz1884();
+            return null;
+        }
+
+        @Override
+        protected MockMsgBase1884 copyFrom(MockMsgBase1884 src) {
+            MockAbhz1884 o = (MockAbhz1884) src;
+            MockAbhz1884 n = new MockAbhz1884();
+            n.b = new java.util.ArrayList(o.b);
+            return n;
+        }
     }
 }

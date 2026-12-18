@@ -151,6 +151,50 @@ public final class VoiceUtteranceTracker {
     }
 
     /**
+     * 将已定稿的前序段落 {@code committedFinals} 与新到达的后续段 {@code nextPart} 顺序拼接。
+     *
+     * <p>与 {@link #mergeAsrTranscript} 不同，本方法绝不用 {@code commonPrefix} 覆写或吞掉已定稿前段，
+     * 防止长停顿切分多个 segment 时，后续新句恰好共享前段开头字词而把前段冲掉：
+     * <ul>
+     *   <li>仅当 {@code nextPart} 完整以 {@code committedFinals} 开头时视为全量累积去重；</li>
+     *   <li>若 {@code insertPausePunct} 为真且前段末尾与后段开头均无标点（中文场景），自动补 {@code ，} 保留停顿断句线索。</li>
+     * </ul>
+     */
+    public static String appendAsrSegment(
+            String committedFinals, String nextPart, boolean insertPausePunct) {
+        String fin = committedFinals == null ? "" : committedFinals.trim();
+        String next = nextPart == null ? "" : nextPart.trim();
+        if (fin.isEmpty()) return next;
+        if (next.isEmpty()) return fin;
+        if (next.startsWith(fin)) return next;
+        if (insertPausePunct && needsCjkPauseComma(fin, next)) {
+            return fin + "，" + next;
+        }
+        return joinSegment(fin, next);
+    }
+
+    private static boolean needsCjkPauseComma(String left, String right) {
+        if (left.isEmpty() || right.isEmpty()) return false;
+        char lc = left.charAt(left.length() - 1);
+        char rc = right.charAt(0);
+        if (isSentencePunct(lc) || isSentencePunct(rc)
+                || isOpeningPunct(lc) || isClosingOrAttachPunct(lc)
+                || isClosingOrAttachPunct(rc)) {
+            return false;
+        }
+        return isCjkIdeograph(lc) || isCjkIdeograph(rc);
+    }
+
+    private static boolean isSentencePunct(char c) {
+        return c == '，' || c == '。' || c == '？' || c == '！' || c == '；' || c == '：' || c == '、'
+                || c == ',' || c == '.' || c == '?' || c == '!' || c == ';' || c == ':';
+    }
+
+    private static boolean isCjkIdeograph(char c) {
+        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
+    }
+
+    /**
      * 提交 Rambler 全量草稿（INTENT_EDIT_HISTORY）前校验光标前文本未被用户在整理期间改写（如快打逗号/退格/移动光标）。
      * 仅在发生 {@code windowSize} 长度截断窗口时允许后缀匹配，其余场景严格要求相等。
      */
@@ -267,6 +311,69 @@ public final class VoiceUtteranceTracker {
             return !initSel.isEmpty() && initSel.equals(liveSelected.toString());
         }
         return !hasLiveSel;
+    }
+
+    /**
+     * 实时候选预览上屏后的输入框锚点匹配结果：
+     * <ul>
+     *   <li>{@link Kind#INTACT}：光标前严格等于 {@code snapshotBefore + lastPreview}（含满窗后缀对齐）；</li>
+     *   <li>{@link Kind#TRAILING_TYPED}：用户在润色等待期于候选末尾顺手追加了少量标点/空白（{@code <=8} 字符）；</li>
+     *   <li>{@link Kind#DRIFTED}：用户删改了候选文本或移动了光标，禁止强行替换以免破坏用户输入。</li>
+     * </ul>
+     */
+    public static final class PreviewMatch {
+        public enum Kind { INTACT, TRAILING_TYPED, DRIFTED }
+
+        public final Kind kind;
+        public final String trailingTyped;
+
+        private PreviewMatch(Kind kind, String trailingTyped) {
+            this.kind = kind;
+            this.trailingTyped = trailingTyped == null ? "" : trailingTyped;
+        }
+
+        static PreviewMatch intact() {
+            return new PreviewMatch(Kind.INTACT, "");
+        }
+
+        static PreviewMatch trailing(String trailingTyped) {
+            return new PreviewMatch(Kind.TRAILING_TYPED, trailingTyped);
+        }
+
+        static PreviewMatch drifted() {
+            return new PreviewMatch(Kind.DRIFTED, "");
+        }
+    }
+
+    public static PreviewMatch matchLivePreviewState(
+            String snapshotBefore,
+            String lastPreview,
+            String liveBefore,
+            int beforeWin) {
+        if (snapshotBefore == null || lastPreview == null || lastPreview.isEmpty() || liveBefore == null) {
+            return PreviewMatch.drifted();
+        }
+        String expected = snapshotBefore + lastPreview;
+        if (isSurroundingStillIntact(expected, liveBefore, beforeWin)) {
+            return PreviewMatch.intact();
+        }
+        // 检测润色等待期间用户在候选末尾顺手敲入 <=8 个字符（如快打逗号/句号/空格）
+        int maxTrail = Math.min(8, liveBefore.length() - lastPreview.length());
+        for (int trailLen = 1; trailLen <= maxTrail; trailLen++) {
+            String prefix = liveBefore.substring(0, liveBefore.length() - trailLen);
+            if (!prefix.endsWith(lastPreview)) continue;
+            String beforePreview = prefix.substring(0, prefix.length() - lastPreview.length());
+            int effectiveWin = beforeWin > 0 ? Math.max(0, beforeWin - lastPreview.length() - trailLen) : 0;
+            if (beforePreview.equals(snapshotBefore)
+                    || (beforeWin > 0
+                    && liveBefore.length() == beforeWin
+                    && effectiveWin >= MIN_OVERLAP_ANCHOR
+                    && snapshotBefore.length() >= effectiveWin
+                    && snapshotBefore.endsWith(beforePreview))) {
+                return PreviewMatch.trailing(liveBefore.substring(liveBefore.length() - trailLen));
+            }
+        }
+        return PreviewMatch.drifted();
     }
 
     /**

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,12 +14,19 @@ import android.os.Looper;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -32,23 +40,23 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Gboard 语音 AI 整理 Hook（libxposed API 100，支持 Rambler 后端直替 + 经典语音旁路整理双模式）。
+ * Gboard 语音 AI 整理 Hook（libxposed API 100，支持 Rambler 后端直替 + 说话实时候选上屏 + 经典语音旁路整理）。
  *
  * <ul>
- *   <li><b>Rambler 模式（{@code kmy.n == true}，优先替代）</b>：
+ *   <li><b>版本无关解析</b>：通过 DexKit + APK 戳缓存定位 {@code SpeechRecognitionFacilitator} 与
+ *       {@code VoiceInputManager$RecognizerCallback}，彻底免疫 Gboard 版本更新混淆改名；</li>
+ *   <li><b>Rambler 模式（{@code jetsonVoiceInput == true}，豆包同款交互）</b>：
  *     <ol>
- *       <li>在 {@code getRecognizerMethod} 之前将 {@code kmy.n} 置 {@code false}，让工厂直接返回
- *           {@code NewS3Recognizer}；</li>
- *       <li>在 {@code recogStart} 将传给 {@code NewS3Recognizer} 的 {@code kmy.n} 克隆置 {@code false}
- *           （完整保留构造器外 {@code a:InputStream}），让 Gboard 仅走纯流式 S3 ASR，跳过 Google 云端 Jetson；</li>
- *       <li>停麦后经 {@link VoicePolishProvider}（带独立调用方超时看门狗）调用所选上游整理；
- *           若关闭开关、开启逐字模式、或上游不可用/超时，自动回落原始 ASR 文本；</li>
- *       <li>提交前在 {@link RamblerSessionState} 原子锁内再次校验未取消、未切换输入框、光标前文未被用户
- *           快打逗号/编辑，并按原生 {@code JetsonLiteRecognizer.m} 封装 {@code Laaks;(Laakw; + Laakv;)}
- *           交回 {@code AgenticDictationTextEditor} 上屏与 {@code RamblerUndoStateMachine} 一键撤销。</li>
+ *       <li>在工厂分流前与识别启动前将 {@code jetsonVoiceInput} 置 {@code false}，直走原生流式
+ *           {@code NewS3Recognizer}，跳过 Google 云端 Jetson；</li>
+ *       <li>说话过程中通过 {@code InputConnection.setComposingText} 在光标处实时流式展示口语候选
+ *           （开麦存在选区时保护选区不覆盖）；</li>
+ *       <li>停麦确认后保持候选文本可见，经 {@link VoicePolishProvider}（带独立超时看门狗）调用所选上游整理；
+ *           整理完成后通过两步自证协议原子替换候选文本为正式润色文本（兼容润色期手快敲逗号/标点，零丢字零重影）；</li>
+ *       <li>未展示候选预览的场景保持原 {@code INTENT_EDIT_HISTORY} 原生 diff 上屏与一键撤销；</li>
  *     </ol>
  *   </li>
- *   <li><b>经典流式模式（{@code kmy.n == false}）</b>：零 Proxy 旁路观察，停麦防抖后提取原文并原子替换；</li>
+ *   <li><b>经典流式模式（{@code jetsonVoiceInput == false}）</b>：零 Proxy 旁路观察，停麦防抖后提取原文并原子替换；</li>
  *   <li>开关关闭或 prefs 不可用时 fail-closed（100% 透传）；绝不记录任何明文或异常 message。</li>
  * </ul>
  */
@@ -56,7 +64,15 @@ final class VoicePolishHook {
 
     static final String ACTION_VISIBILITY_PING = "io.github.leekin2.xgboard.ACTION_VOICE_POLISH_PING";
 
-    private static final String FACILITATOR_CANDIDATE = "kki";
+    /** 调试日志开关（默认关闭，严禁正式版本记录任何明文输入或润色结果）。 */
+    private static final boolean DEBUG_LOG = false;
+
+    private static final String FACILITATOR_TAG =
+            "com/google/android/apps/inputmethod/libs/voiceime/SpeechRecognitionFacilitator";
+    private static final String CALLBACK_IMPL_TAG =
+            "com/google/android/apps/inputmethod/libs/voiceime/VoiceInputManager$RecognizerCallback";
+    private static final String[] FACILITATOR_FALLBACKS = {"kqv", "kki"};
+
     private static final int SNAPSHOT_BEFORE_CHARS = 4000;
     private static final int SNAPSHOT_AFTER_CHARS = 4000;
     private static final long DEBOUNCE_MS = 350L;
@@ -161,10 +177,14 @@ final class VoicePolishHook {
     }
 
     void install(ClassLoader loader) {
+        install(loader, null);
+    }
+
+    void install(ClassLoader loader, ApplicationInfo app) {
         if (loader == null) return;
         ensurePrefsListener();
         hookStartInput();
-        VoiceBinding binding = resolveVoiceBinding(loader);
+        VoiceBinding binding = resolveVoiceBinding(loader, app);
         if (binding == null) {
             module.info("voice polish: facilitator signature not found; skipped");
             return;
@@ -202,7 +222,10 @@ final class VoicePolishHook {
             });
             module.info("voice polish: observer hooked on "
                     + binding.facilitatorClass.getName() + "." + binding.getRecognizerMethod.getName()
-                    + " ramblerReplace=" + (ramblerBridge != null));
+                    + " cbStop=" + binding.cbOnStopRecognition.getName()
+                    + " cbTx=" + (binding.cbOnTranscription == null ? "null" : binding.cbOnTranscription.getName())
+                    + " ramblerReplace=" + (ramblerBridge != null)
+                    + (ramblerBridge == null ? " err=" + RamblerProtoBridge.getLastResolveError() : ""));
         } catch (Throwable t) {
             logErrClass("voice polish hook failed", t);
         }
@@ -297,8 +320,7 @@ final class VoicePolishHook {
                     return res;
                 });
             }
-            for (Method ifaceStop : new Method[]{
-                    binding.recogStopRecognitionMethod, binding.recogShutdownMethod}) {
+            for (Method ifaceStop : binding.recogCancelMethods) {
                 if (ifaceStop == null) continue;
                 Method m = findConcreteMethod(recogCls, ifaceStop);
                 hookMethodOnce(m, chain -> {
@@ -307,8 +329,7 @@ final class VoicePolishHook {
                     RamblerSessionState rs = activeRamblerSession;
                     if (rs != null && rs.matchesRecognizer(thisRecog)) {
                         // 仅按 recognizer 实例精确匹配归属会话，绝不跨会话误杀；
-                        // 实证 Lknt 自身不调 h()/e()，正常完成时需先收到 realCb.i() 才会释放，
-                        // 因此在 stopDelivered==false 期间收到 h()/e() 均为显式取消，即使 worker 已派发也必须立即取消防幽灵提交。
+                        // 在 stopDelivered==false 期间收到 stopRecognition/shutdown 均为显式取消，即使 worker 已派发也立刻取消。
                         if (!rs.isStopDelivered()) {
                             cancelRamblerSession(rs, binding);
                         }
@@ -377,7 +398,6 @@ final class VoicePolishHook {
                 } catch (Throwable t) {
                     logErrClass("voice polish[rambler] prepare", t);
                     if (createdFresh && preparedRs != null) {
-                        // proxy 尚未交给识别器，静默作废状态但不向 realCb 投递多余 stop，避免干扰下方回退启动
                         cancelRamblerSessionSilently(preparedRs);
                     }
                     replacementArgs = null;
@@ -478,9 +498,10 @@ final class VoicePolishHook {
                 return existing;
             }
         }
-        // 若旧会话与新启动复用同一个 realCb，静默封死旧会话，避免异步 post 旧 i() 误杀新会话
+        // 若旧会话与新启动复用同一个 realCb，静默封死旧会话，避免异步 post 旧 stop 误杀新会话
         RamblerSessionState oldRs = activeRamblerSession;
         if (oldRs != null && oldRs.getRealCb() == realCb) {
+            clearPreviewOnMainSafe(oldRs);
             cancelRamblerSessionSilently(oldRs);
         }
         invalidatePendingTasks();
@@ -538,10 +559,20 @@ final class VoicePolishHook {
                             return null;
                         }
                         rs.onAsrSegments(ext.finalText, ext.interimText, args[0]);
+                        if (DEBUG_LOG) {
+                            module.info("voice polish[dbg]: tx session=" + rs.id
+                                    + " items=" + rb.debugDescribeAaks(args[0])
+                                    + " extF=\"" + ext.finalText + "\" extI=\"" + ext.interimText
+                                    + "\" merged=\"" + rs.buildRawTranscript() + "\"");
+                        }
+                        // 说话中实时候选上屏（有初始选区时保护用户选区，等确认后一次性替换）
+                        if (!rs.hasInitialSelection && rs.hasTranscript()) {
+                            mainHandler.post(() -> updateLiveComposingPreviewOnMain(rs));
+                        }
                         return null;
                     }
 
-                    if (method.equals(binding.cbOnStopListening)) {
+                    if (binding.cbOnStopListeningMethods.contains(method)) {
                         if (rs.isCancelled() || rs.isStopDelivered() || rs.isFinishDispatched()) {
                             return null;
                         }
@@ -572,8 +603,9 @@ final class VoicePolishHook {
                             finishRamblerSession(rs, binding, rb, "asr_err_salvage");
                             return null;
                         }
-                        // 无转写错误：锁定错误态防止旧 proxy 迟到复活，透传错误回调，后续 stop 仅送达一次
+                        // 无转写错误：锁定错误态防止旧 proxy 迟到复活，清理预览，透传错误回调
                         rs.markErroredNoTranscript();
+                        clearPreviewOnMainSafe(rs);
                         if (activeRamblerSession == rs) {
                             cancelRamblerDeadline();
                             activeRamblerSession = null;
@@ -583,6 +615,79 @@ final class VoicePolishHook {
 
                     return invokeCallback(method, targetCb, args);
                 });
+    }
+
+    /**
+     * 主线程实时刷新光标处的 composing 候选文本（带输入法原生下划线，豆包同款实时反馈）。
+     * 每次直接读取最新累积转写，避免异步队列乱序回退。
+     */
+    private void updateLiveComposingPreviewOnMain(RamblerSessionState rs) {
+        if (rs == null || activeRamblerSession != rs
+                || rs.isCancelled() || rs.isFinishDispatched() || rs.isStopDelivered()
+                || rs.isNativeFallback() || rs.isErroredNoTranscript()
+                || !isEnabled() || rs.hasInitialSelection) {
+            return;
+        }
+        if (!rs.editorKey.equals(currentEditorKey())) {
+            return;
+        }
+        String latest = rs.buildRawTranscript();
+        if (latest.isEmpty() || latest.equals(rs.getLastPreviewText())) {
+            return;
+        }
+        InputConnection ic = currentInputConnection();
+        if (ic == null) return;
+        // 首次展示预览前确认无选区，绝不误覆盖用户在说话前/中选中的正文
+        if (!rs.hasPreviewShown()) {
+            CharSequence sel = readSelectedText(ic);
+            if (sel != null && sel.length() > 0) {
+                return;
+            }
+        }
+        try {
+            boolean ok = ic.setComposingText(latest, 1);
+            if (ok) {
+                rs.markPreviewShown(latest);
+            }
+            if (DEBUG_LOG) {
+                module.info("voice polish[dbg]: preview session=" + rs.id
+                        + " ok=" + ok + " text=\"" + latest + "\"");
+            }
+        } catch (Throwable t) {
+            logErrClass("voice polish[rambler] preview", t);
+        }
+    }
+
+    /** 安全撤回临时候选预览（仅在同输入框执行；无 composing region 时 setComposingText("", 1) 为无害 no-op）。 */
+    private void clearPreviewOnMainSafe(RamblerSessionState rs) {
+        if (rs == null || !rs.hasPreviewShown()) return;
+        Runnable task = () -> {
+            if (!rs.hasPreviewShown()) return;
+            if (!rs.editorKey.equals(currentEditorKey())) {
+                rs.clearPreviewState();
+                return;
+            }
+            InputConnection ic = currentInputConnection();
+            if (ic != null) {
+                try {
+                    ic.beginBatchEdit();
+                    try {
+                        ic.setComposingText("", 1);
+                        ic.finishComposingText();
+                    } finally {
+                        ic.endBatchEdit();
+                    }
+                } catch (Throwable t) {
+                    logErrClass("voice polish[rambler] clear preview", t);
+                }
+            }
+            rs.clearPreviewState();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
     }
 
     private static Object invokeCallback(Method m, Object target, Object[] args) throws Throwable {
@@ -635,15 +740,21 @@ final class VoicePolishHook {
             cancelRamblerDeadline();
             activeRamblerSession = null;
         }
+        boolean hadPreview = rs.hasPreviewShown();
         if (rs.cancelAndClaimStop() && binding != null) {
             Object cb = rs.getRealCb();
             mainHandler.post(() -> {
+                if (hadPreview) {
+                    clearPreviewOnMainSafe(rs);
+                }
                 RamblerSessionState cur = activeRamblerSession;
                 if (cur != null && cur != rs && cur.getRealCb() == cb) {
                     return;
                 }
                 invokeStopSafe(binding.cbOnStopRecognition, cb);
             });
+        } else if (hadPreview) {
+            clearPreviewOnMainSafe(rs);
         }
     }
 
@@ -667,12 +778,21 @@ final class VoicePolishHook {
         if (rawText.trim().isEmpty()) {
             if (activeRamblerSession == rs) activeRamblerSession = null;
             Object cb = rs.getRealCb();
+            clearPreviewOnMainSafe(rs);
             rs.deliverStopOnlyOnce(() -> mainHandler.post(
                     () -> invokeStopSafe(binding.cbOnStopRecognition, cb)));
             return;
         }
+        // 停麦瞬间同步把最终完整 ASR 候选刷新到屏幕，保证润色等待期间显示的是完整原文
+        if (!rs.hasInitialSelection) {
+            mainHandler.post(() -> refreshFinalPreviewDuringWait(rs, rawText));
+        }
         module.info("voice polish[rambler]: dispatch session=" + rs.id
                 + " trigger=" + trigger + " rawLen=" + rawText.length());
+        if (DEBUG_LOG) {
+            module.info("voice polish[dbg]: dispatch session=" + rs.id
+                    + " trigger=" + trigger + " raw=\"" + rawText + "\"");
+        }
 
         ramblerWorker.execute(() -> {
             String outputText = rawText;
@@ -682,6 +802,11 @@ final class VoicePolishHook {
                 if (isEnabled() && !isVerbatimEnabled() && !rs.isCancelled()) {
                     TaiyiVoiceRewriter.Result res = callRewriteProviderWithWatchdog(rawText);
                     latencyMs = res.latencyMs;
+                    if (DEBUG_LOG) {
+                        module.info("voice polish[dbg]: polish_resp session=" + rs.id
+                                + " status=" + res.status.name() + " reason=" + res.reason
+                                + " ms=" + res.latencyMs + " rawOut=\"" + res.text + "\"");
+                    }
                     if (res.isOk() && isEnabled() && !isVerbatimEnabled()) {
                         String cleaned = VoiceUtteranceTracker.cleanModelOutput(res.text);
                         if (!cleaned.isEmpty()) {
@@ -706,6 +831,26 @@ final class VoicePolishHook {
         });
     }
 
+    /** 停麦后、等待润色返回前把最终完整口语原文同步到候选预览，避免末尾几个字没来得及刷新。 */
+    private void refreshFinalPreviewDuringWait(RamblerSessionState rs, String rawText) {
+        if (rs == null || rs.isCancelled() || rs.isStopDelivered() || !isEnabled()) return;
+        if (!rs.editorKey.equals(currentEditorKey())) return;
+        if (rawText == null || rawText.isEmpty() || rawText.equals(rs.getLastPreviewText())) return;
+        InputConnection ic = currentInputConnection();
+        if (ic == null) return;
+        if (!rs.hasPreviewShown()) {
+            CharSequence sel = readSelectedText(ic);
+            if (sel != null && sel.length() > 0) return;
+        }
+        try {
+            if (ic.setComposingText(rawText, 1)) {
+                rs.markPreviewShown(rawText);
+            }
+        } catch (Throwable t) {
+            logErrClass("voice polish[rambler] wait preview", t);
+        }
+    }
+
     private void deliverRamblerTerminalOnMain(
             RamblerSessionState rs,
             VoiceBinding binding,
@@ -720,8 +865,9 @@ final class VoicePolishHook {
             return;
         }
         Object targetCb = rs.getRealCb();
-        // 总开关已关闭时绝不再构造 proto 或上屏，仅送一次 stop 收尾
+        // 总开关已关闭时清理临时预览并送一次 stop 收尾
         if (!isEnabled()) {
+            clearPreviewOnMainSafe(rs);
             rs.deliverStopOnlyOnce(() -> invokeStopSafe(binding.cbOnStopRecognition, targetCb));
             return;
         }
@@ -730,15 +876,32 @@ final class VoicePolishHook {
         String textToCommit = (wasPolished && isVerbatimEnabled()) ? rawText : outputText;
         String liveEditor = currentEditorKey();
         if (!rs.editorKey.equals(liveEditor)) {
+            rs.clearPreviewState();
             module.info("voice polish[rambler]: editor_changed_skip session=" + rs.id);
             rs.deliverStopOnlyOnce(() -> invokeStopSafe(binding.cbOnStopRecognition, targetCb));
             return;
         }
 
-        // 2. 同输入框内判断能否安全使用 INTENT_EDIT_HISTORY 全文 diff：
-        //    必须同时校验无选区、beforeCursor 与 afterCursor 均未被编辑；
-        //    否则仅在明确安全（无选区纯追加如快打逗号，或 directOnly 保持原选区/无选区）时才降级 commitText，
-        //    绝不覆盖用户新选区或在移走的光标处错位插入。
+        // 2. 已展示实时候选预览路径（豆包同款体验）：通过两步自证协议原子替换为最终润色文本，
+        //    不触发 AgenticDictationTextEditor 的全量 diff，避免与停麦期快照错位或重影。
+        if (rs.hasPreviewShown()) {
+            final String lastPreview = rs.getLastPreviewText();
+            rs.commitAndStopAtomically(
+                    () -> {
+                        boolean delivered = replaceLivePreviewOnMain(rs, lastPreview, textToCommit);
+                        rs.clearPreviewState();
+                        if (delivered) {
+                            module.info("voice polish[rambler]: committed_preview session=" + rs.id
+                                    + " polished=" + wasPolished
+                                    + " len=" + rawText.length() + "->" + textToCommit.length()
+                                    + " ms=" + latencyMs);
+                        }
+                    },
+                    () -> invokeStopSafe(binding.cbOnStopRecognition, targetCb));
+            return;
+        }
+
+        // 3. 未展示候选预览路径（如开麦带选区或瞬时语音）：沿用 INTENT_EDIT_HISTORY 全文 diff + 原生撤销
         InputConnection ic = currentInputConnection();
         String liveBefore = ic == null ? null : readBeforeCursor(ic);
         String liveAfter = ic == null ? null : readAfterCursor(ic);
@@ -790,7 +953,6 @@ final class VoicePolishHook {
                                 CharSequence curSel = readSelectedText(fallbackIc);
                                 boolean curHasSel = curSel != null && curSel.length() > 0;
                                 if (protoAttempted) {
-                                    // proto 回调中途抛异常：仅确认尚未被写入且无选区时才允许补插，杜绝双上屏
                                     safeToFallback = !curHasSel
                                             && VoiceUtteranceTracker.isSurroundingStillIntact(
                                                     rs.beforeCursor, curBefore, SNAPSHOT_BEFORE_CHARS)
@@ -834,6 +996,133 @@ final class VoicePolishHook {
                 () -> invokeStopSafe(binding.cbOnStopRecognition, targetCb));
     }
 
+    /**
+     * 两步自证协议替换实时候选预览：
+     * <ol>
+     *   <li>{@code INTACT}：先尝试 {@code setComposingText("", 1) + finishComposingText()}，
+     *       复核光标前是否已回到基线——若已回到基线直接 {@code commitText(textToCommit)}；
+     *       若目标编辑器提前固化了候选则精确 {@code deleteSurroundingText(lastPreview.length(), 0)} + {@code commitText}；</li>
+     *   <li>{@code TRAILING_TYPED}（润色等待期用户手快敲逗号/句号）：精确删除 {@code lastPreview + trailing}
+     *       并写入 {@code textToCommit + trailing}，失败立即回滚原文与标点；</li>
+     *   <li>{@code DRIFTED}（用户已手动编辑或选中文字）：仅 {@code finishComposingText()}，绝不覆盖或双写。</li>
+     * </ol>
+     */
+    private boolean replaceLivePreviewOnMain(
+            RamblerSessionState rs, String lastPreview, String textToCommit) {
+        InputConnection ic = currentInputConnection();
+        if (ic == null) return false;
+        try {
+            CharSequence sel = readSelectedText(ic);
+            if (sel != null && sel.length() > 0) {
+                ic.finishComposingText();
+                module.info("voice polish[rambler]: preview_selection_keep session=" + rs.id);
+                return false;
+            }
+            String liveBefore = readBeforeCursor(ic);
+            String liveAfter = readAfterCursor(ic);
+            if (!VoiceUtteranceTracker.isAfterCursorStillIntact(
+                    rs.afterCursor, liveAfter, SNAPSHOT_AFTER_CHARS)) {
+                ic.finishComposingText();
+                module.info("voice polish[rambler]: preview_after_drift_keep session=" + rs.id);
+                return false;
+            }
+            VoiceUtteranceTracker.PreviewMatch match = VoiceUtteranceTracker.matchLivePreviewState(
+                    rs.beforeCursor, lastPreview, liveBefore, SNAPSHOT_BEFORE_CHARS);
+            if (DEBUG_LOG) {
+                module.info("voice polish[dbg]: replace session=" + rs.id
+                        + " match=" + match.kind
+                        + " base=\"" + rs.beforeCursor + "\""
+                        + " liveBefore=\"" + liveBefore + "\""
+                        + " lastPreview=\"" + lastPreview + "\""
+                        + " commit=\"" + textToCommit + "\"");
+            }
+
+            if (match.kind == VoiceUtteranceTracker.PreviewMatch.Kind.INTACT) {
+                // 若最终文本与预览完全一致，直接定稿零闪烁
+                if (textToCommit.equals(lastPreview)) {
+                    ic.finishComposingText();
+                    return true;
+                }
+                ic.beginBatchEdit();
+                try {
+                    ic.setComposingText("", 1);
+                    ic.finishComposingText();
+                } finally {
+                    ic.endBatchEdit();
+                }
+                String afterClear = readBeforeCursor(ic);
+                if (VoiceUtteranceTracker.isSurroundingStillIntact(
+                        rs.beforeCursor, afterClear, SNAPSHOT_BEFORE_CHARS)) {
+                    boolean ok = false;
+                    try {
+                        ok = ic.commitText(textToCommit, 1);
+                    } catch (Throwable t) {
+                        logErrClass("voice polish[rambler] preview commit", t);
+                    }
+                    if (!ok) {
+                        try { ic.commitText(lastPreview, 1); } catch (Throwable ignored) { }
+                    }
+                    return ok;
+                }
+                // 编辑框已提前将 composing 固化为正文：精确删除 lastPreview 后原子写入 textToCommit
+                VoiceUtteranceTracker.PreviewMatch afterMatch = VoiceUtteranceTracker.matchLivePreviewState(
+                        rs.beforeCursor, lastPreview, afterClear, SNAPSHOT_BEFORE_CHARS);
+                if (afterMatch.kind == VoiceUtteranceTracker.PreviewMatch.Kind.INTACT) {
+                    return replaceCommittedTailAtomically(ic, lastPreview, textToCommit);
+                }
+                module.info("voice polish[rambler]: preview_clear_drift_keep session=" + rs.id);
+                return false;
+            }
+
+            if (match.kind == VoiceUtteranceTracker.PreviewMatch.Kind.TRAILING_TYPED) {
+                ic.finishComposingText();
+                String curBefore = readBeforeCursor(ic);
+                VoiceUtteranceTracker.PreviewMatch recheck = VoiceUtteranceTracker.matchLivePreviewState(
+                        rs.beforeCursor, lastPreview, curBefore, SNAPSHOT_BEFORE_CHARS);
+                if (recheck.kind == VoiceUtteranceTracker.PreviewMatch.Kind.TRAILING_TYPED) {
+                    String oldTail = lastPreview + recheck.trailingTyped;
+                    String newTail = textToCommit + recheck.trailingTyped;
+                    if (newTail.equals(oldTail)) {
+                        return true;
+                    }
+                    return replaceCommittedTailAtomically(ic, oldTail, newTail);
+                }
+                return false;
+            }
+
+            ic.finishComposingText();
+            module.info("voice polish[rambler]: preview_user_edited_keep session=" + rs.id);
+            return false;
+        } catch (Throwable t) {
+            logErrClass("voice polish[rambler] preview replace", t);
+            try { ic.finishComposingText(); } catch (Throwable ignored) { }
+            return false;
+        }
+    }
+
+    private boolean replaceCommittedTailAtomically(
+            InputConnection ic, String oldTail, String newTail) {
+        boolean ok = false;
+        ic.beginBatchEdit();
+        try {
+            ic.finishComposingText();
+            if (ic.deleteSurroundingText(oldTail.length(), 0)) {
+                try {
+                    ok = ic.commitText(newTail, 1);
+                } catch (Throwable commitErr) {
+                    logErrClass("voice polish[rambler] tail commit", commitErr);
+                    ok = false;
+                }
+                if (!ok) {
+                    try { ic.commitText(oldTail, 1); } catch (Throwable ignored) { }
+                }
+            }
+        } finally {
+            ic.endBatchEdit();
+        }
+        return ok;
+    }
+
     private void ensureCallbackHooked(Class<?> cbCls, VoiceBinding binding) {
         if (cbCls == null) return;
         try {
@@ -854,8 +1143,8 @@ final class VoicePolishHook {
                     return res;
                 });
             }
-            if (binding.cbOnStopListening != null) {
-                Method m = findConcreteMethod(cbCls, binding.cbOnStopListening);
+            for (Method stopListenIface : binding.cbOnStopListeningMethods) {
+                Method m = findConcreteMethod(cbCls, stopListenIface);
                 anyAdded |= hookMethodOnce(m, chain -> {
                     Object res = chain.proceed();
                     if (isEnabled()) {
@@ -1055,15 +1344,37 @@ final class VoicePolishHook {
                 return TaiyiVoiceRewriter.Result.skip(st, ms, reason);
             }
         } catch (IllegalArgumentException iae) {
-            return TaiyiVoiceRewriter.Result.skip(
-                    TaiyiVoiceRewriter.Status.SKIP_UNAVAILABLE, 0L, "provider_invisible");
+            // 伴侣进程未运行导致 Android 11+ 包可见性过滤 ContentProvider 时，
+            // 直接在 Gboard 进程内按 LSPosed RemotePreferences 配置原地直连端侧 Taiyi / OpenAI 上游。
+            return callRewriteInProcess(ctx, rawText);
         } catch (Throwable t) {
             return TaiyiVoiceRewriter.Result.skip(
                     TaiyiVoiceRewriter.Status.SKIP_UNAVAILABLE, 0L,
                     "provider_" + t.getClass().getSimpleName());
         }
-        return TaiyiVoiceRewriter.Result.skip(
-                TaiyiVoiceRewriter.Status.SKIP_UNAVAILABLE, 0L, "empty_provider_resp");
+        return callRewriteInProcess(ctx, rawText);
+    }
+
+    /**
+     * Gboard 进程内直连上游兜底：
+     * - 小米系统应用 com.xiaomi.aiservice 在 Android 11+ 对 Gboard 天然可见；
+     * - OpenAI 兼容上游复用 Gboard 自身 INTERNET 权限，零伴侣进程冷启动与包可见性问题。
+     */
+    private TaiyiVoiceRewriter.Result callRewriteInProcess(Context ctx, String rawText) {
+        SharedPreferences p = livePrefs();
+        String upId = p == null ? VoicePolishConfig.Upstream.TAIYI_LOCAL.id
+                : p.getString(Prefs.VP_UPSTREAM, VoicePolishConfig.Upstream.TAIYI_LOCAL.id);
+        VoicePolishConfig.Upstream up = VoicePolishConfig.Upstream.fromId(upId);
+        if (up == VoicePolishConfig.Upstream.OPENAI_COMPAT) {
+            String url = p == null ? OpenAiVoiceRewriter.DEFAULT_BASE_URL
+                    : p.getString(Prefs.VP_OPENAI_URL, OpenAiVoiceRewriter.DEFAULT_BASE_URL);
+            String key = p == null ? "" : p.getString(Prefs.VP_OPENAI_KEY, "");
+            String model = p == null ? OpenAiVoiceRewriter.DEFAULT_MODEL
+                    : p.getString(Prefs.VP_OPENAI_MODEL, OpenAiVoiceRewriter.DEFAULT_MODEL);
+            return OpenAiVoiceRewriter.rewrite(url, key, model, rawText, OpenAiVoiceRewriter.DEFAULT_TIMEOUT_MS);
+        }
+        return TaiyiVoiceRewriter.rewrite(
+                ctx, rawText, TaiyiVoiceRewriter.DEFAULT_API, TaiyiVoiceRewriter.DEFAULT_TIMEOUT_MS);
     }
 
     private void applyRewriteOnMainThread(
@@ -1109,7 +1420,6 @@ final class VoicePolishHook {
                         ok = false;
                     }
                     if (!ok) {
-                        // 提交返回 false 或抛异常时立刻回滚原文，避免已删正文丢失
                         try {
                             ic.commitText(snap.utterance, 1);
                         } catch (Throwable rollbackErr) {
@@ -1245,6 +1555,8 @@ final class VoicePolishHook {
         }
     }
 
+    // ---------------------------------------------------------------- DexKit + 结构化解析
+
     private static final class VoiceBinding {
         Class<?> facilitatorClass;
         Class<?> kmyClass;
@@ -1255,32 +1567,251 @@ final class VoicePolishHook {
         Method recogStartMethod;
         Method recogRetryBatchMethod;
         Method recogStopListeningMethod;
-        Method recogStopRecognitionMethod;
-        Method recogShutdownMethod;
+        final List<Method> recogCancelMethods = new ArrayList<>();
         Class<?> callbackInterface;
         Method cbOnError;
-        Method cbOnStopListening;
+        final Set<Method> cbOnStopListeningMethods = new HashSet<>();
         Method cbOnStopRecognition;
         Method cbOnTranscription;
     }
 
-    private static VoiceBinding resolveVoiceBinding(ClassLoader loader) {
-        try {
-            Class<?> facCls = Class.forName(FACILITATOR_CANDIDATE, false, loader);
-            VoiceBinding b = new VoiceBinding();
-            b.facilitatorClass = facCls;
+    private static final class DiscoveredNames {
+        final String facilitatorClass;
+        final String cbStopRecognition;
+        final List<String> cbStopListening;
+        final String cbTranscription;
+        final String cbError;
 
-            Method startInternal = null;
-            for (Method m : facCls.getDeclaredMethods()) {
-                Class<?>[] pt = m.getParameterTypes();
-                if (!Modifier.isStatic(m.getModifiers())
-                        && m.getReturnType() == void.class
-                        && pt.length == 3
-                        && pt[2].isInterface()) {
-                    startInternal = m;
+        DiscoveredNames(
+                String facilitatorClass,
+                String cbStopRecognition,
+                List<String> cbStopListening,
+                String cbTranscription,
+                String cbError) {
+            this.facilitatorClass = facilitatorClass;
+            this.cbStopRecognition = cbStopRecognition;
+            this.cbStopListening = cbStopListening;
+            this.cbTranscription = cbTranscription;
+            this.cbError = cbError;
+        }
+    }
+
+    private VoiceBinding resolveVoiceBinding(ClassLoader loader, ApplicationInfo app) {
+        DiscoveredNames names = null;
+        String stamp = null;
+        File cacheFile = null;
+
+        if (app != null && app.sourceDir != null) {
+            stamp = cacheStamp(app);
+            String dir = app.deviceProtectedDataDir != null ? app.deviceProtectedDataDir : app.dataDir;
+            if (dir != null) {
+                cacheFile = new File(dir, "files/xgboard_vp_binding");
+                names = readBindingCache(cacheFile, stamp);
+            }
+            if (names == null) {
+                names = discoverViaDexKit(loader, app.sourceDir);
+                if (names != null && cacheFile != null) {
+                    writeBindingCache(cacheFile, stamp, names);
+                }
+            }
+        }
+
+        if (names != null) {
+            VoiceBinding b = buildVoiceBinding(loader, names);
+            if (b != null) return b;
+        }
+
+        // 无 DexKit 或缓存失效时的结构回退（遍历已知版本候选名并做严格签名校验）
+        for (String cand : FACILITATOR_FALLBACKS) {
+            VoiceBinding b = buildVoiceBinding(loader, new DiscoveredNames(
+                    cand, "", Collections.emptyList(), "", ""));
+            if (b != null) return b;
+        }
+        return null;
+    }
+
+    private String cacheStamp(ApplicationInfo app) {
+        File apk = new File(app.sourceDir);
+        long modStamp = 0L;
+        try {
+            String modPath = module.getModuleApplicationInfo().sourceDir;
+            if (modPath != null) modStamp = new File(modPath).lastModified();
+        } catch (Throwable ignored) { }
+        return apk.length() + ":" + apk.lastModified() + ":" + BuildConfig.VERSION_CODE + ":" + modStamp + ":vp1";
+    }
+
+    private static DiscoveredNames readBindingCache(File cacheFile, String stamp) {
+        try {
+            if (!cacheFile.isFile()) return null;
+            String[] lines = new String(Files.readAllBytes(cacheFile.toPath()), StandardCharsets.UTF_8).split("\n", -1);
+            if (lines.length < 6 || !stamp.equals(lines[0]) || lines[1].isEmpty()) {
+                return null;
+            }
+            List<String> stopListen = lines[3].isEmpty()
+                    ? Collections.emptyList()
+                    : Arrays.asList(lines[3].split(","));
+            return new DiscoveredNames(lines[1], lines[2], stopListen, lines[4], lines[5]);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void writeBindingCache(File cacheFile, String stamp, DiscoveredNames n) {
+        try {
+            File parent = cacheFile.getParentFile();
+            if (parent != null) parent.mkdirs();
+            String stopJoin = String.join(",", n.cbStopListening);
+            String payload = stamp + "\n"
+                    + n.facilitatorClass + "\n"
+                    + n.cbStopRecognition + "\n"
+                    + stopJoin + "\n"
+                    + n.cbTranscription + "\n"
+                    + n.cbError;
+            File tmp = new File(parent, cacheFile.getName() + "." + android.os.Process.myPid() + ".tmp");
+            Files.write(tmp.toPath(), payload.getBytes(StandardCharsets.UTF_8));
+            if (!tmp.renameTo(cacheFile)) tmp.delete();
+        } catch (Throwable ignored) { }
+    }
+
+    private DiscoveredNames discoverViaDexKit(ClassLoader loader, String apkPath) {
+        Object bridge = null;
+        Class<?> bridgeType = null;
+        try {
+            System.loadLibrary("dexkit");
+            bridgeType = Class.forName("org.luckypray.dexkit.DexKitBridge");
+            Object companion = bridgeType.getField("Companion").get(null);
+            bridge = companion.getClass().getMethod("create", String.class).invoke(companion, apkPath);
+            if (bridge == null) return null;
+
+            List<Class<?>> facList = dexkitFindClasses(loader, bridge, bridgeType, FACILITATOR_TAG);
+            Class<?> facCls = null;
+            for (Class<?> c : facList) {
+                if (findStartInternal(c) != null) {
+                    facCls = c;
                     break;
                 }
             }
+            if (facCls == null) return null;
+
+            Method startInternal = findStartInternal(facCls);
+            Class<?> cbIface = startInternal.getParameterTypes()[2];
+
+            List<Class<?>> cbImpls = dexkitFindClasses(loader, bridge, bridgeType, CALLBACK_IMPL_TAG);
+            Class<?> cbImplCls = null;
+            for (Class<?> c : cbImpls) {
+                if (cbIface.isAssignableFrom(c)) {
+                    cbImplCls = c;
+                    break;
+                }
+            }
+
+            String stopRecogName = "";
+            List<String> stopListenNames = new ArrayList<>();
+            String txName = "";
+            String errName = "";
+
+            if (cbImplCls != null) {
+                for (Method m : dexkitFindMethods(loader, bridge, bridgeType, "onStopRecognition")) {
+                    if (m.getDeclaringClass() == cbImplCls && m.getParameterCount() == 0
+                            && m.getReturnType() == void.class) {
+                        stopRecogName = m.getName();
+                        break;
+                    }
+                }
+                for (Method m : dexkitFindMethods(loader, bridge, bridgeType, "onStopListening")) {
+                    if (m.getDeclaringClass() == cbImplCls && m.getReturnType() == void.class) {
+                        if (!stopListenNames.contains(m.getName())) {
+                            stopListenNames.add(m.getName());
+                        }
+                    }
+                }
+                for (Method m : dexkitFindMethods(loader, bridge, bridgeType, "onTranscriptionUpdate")) {
+                    if (m.getDeclaringClass() == cbImplCls && m.getParameterCount() == 1
+                            && m.getReturnType() == void.class) {
+                        txName = m.getName();
+                        break;
+                    }
+                }
+                for (Method m : dexkitFindMethods(loader, bridge, bridgeType, "onRecognitionError")) {
+                    if (m.getDeclaringClass() == cbImplCls && m.getParameterCount() == 1
+                            && m.getReturnType() == void.class) {
+                        errName = m.getName();
+                        break;
+                    }
+                }
+            }
+            return new DiscoveredNames(
+                    facCls.getName(), stopRecogName, stopListenNames, txName, errName);
+        } catch (Throwable t) {
+            logErrClass("voice polish dexkit", t);
+            return null;
+        } finally {
+            if (bridge != null && bridgeType != null) {
+                try { bridgeType.getMethod("close").invoke(bridge); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private static List<Class<?>> dexkitFindClasses(
+            ClassLoader loader, Object bridge, Class<?> bridgeType, String token) throws Exception {
+        Class<?> matcherType = Class.forName("org.luckypray.dexkit.query.matchers.ClassMatcher");
+        Object matcher = matcherType.getMethod("create").invoke(null);
+        matcher = matcherType.getMethod("usingStrings", java.util.Collection.class)
+                .invoke(matcher, Collections.singletonList(token));
+        Class<?> findType = Class.forName("org.luckypray.dexkit.query.FindClass");
+        Object find = findType.getMethod("create").invoke(null);
+        find = findType.getMethod("matcher", matcherType).invoke(find, matcher);
+        List<?> results = (List<?>) bridgeType.getMethod("findClass", findType).invoke(bridge, find);
+        List<Class<?>> out = new ArrayList<>(results.size());
+        for (Object data : results) {
+            try {
+                out.add((Class<?>) data.getClass().getMethod("getInstance", ClassLoader.class)
+                        .invoke(data, loader));
+            } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    private static List<Method> dexkitFindMethods(
+            ClassLoader loader, Object bridge, Class<?> bridgeType, String token) throws Exception {
+        Class<?> matcherType = Class.forName("org.luckypray.dexkit.query.matchers.MethodMatcher");
+        Object matcher = matcherType.getMethod("create").invoke(null);
+        matcher = matcherType.getMethod("usingStrings", java.util.Collection.class)
+                .invoke(matcher, Collections.singletonList(token));
+        Class<?> findType = Class.forName("org.luckypray.dexkit.query.FindMethod");
+        Object find = findType.getMethod("create").invoke(null);
+        find = findType.getMethod("matcher", matcherType).invoke(find, matcher);
+        List<?> results = (List<?>) bridgeType.getMethod("findMethod", findType).invoke(bridge, find);
+        List<Method> out = new ArrayList<>(results.size());
+        for (Object data : results) {
+            try {
+                out.add((Method) data.getClass().getMethod("getMethodInstance", ClassLoader.class)
+                        .invoke(data, loader));
+            } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    private static Method findStartInternal(Class<?> facCls) {
+        for (Method m : facCls.getDeclaredMethods()) {
+            Class<?>[] pt = m.getParameterTypes();
+            if (!Modifier.isStatic(m.getModifiers())
+                    && m.getReturnType() == void.class
+                    && pt.length == 3
+                    && pt[2].isInterface()) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static VoiceBinding buildVoiceBinding(ClassLoader loader, DiscoveredNames names) {
+        try {
+            Class<?> facCls = Class.forName(names.facilitatorClass, false, loader);
+            VoiceBinding b = new VoiceBinding();
+            b.facilitatorClass = facCls;
+
+            Method startInternal = findStartInternal(facCls);
             if (startInternal == null) return null;
             Class<?> kmyCls = startInternal.getParameterTypes()[0];
             Class<?> klwCls = startInternal.getParameterTypes()[1];
@@ -1306,6 +1837,7 @@ final class VoicePolishHook {
             }
             if (b.getRecognizerMethod == null || b.recognizerInterface == null) return null;
 
+            Class<?> stopListeningReasonType = null;
             for (Method m : b.recognizerInterface.getMethods()) {
                 Class<?>[] pt = m.getParameterTypes();
                 if (pt.length == 3 && pt[0] == kmyCls && pt[1] == klwCls && pt[2] == kmqCls) {
@@ -1315,30 +1847,112 @@ final class VoicePolishHook {
                     b.recogRetryBatchMethod = m;
                 } else if (pt.length == 1 && m.getReturnType() == void.class) {
                     b.recogStopListeningMethod = m;
+                    stopListeningReasonType = pt[0];
                 } else if (pt.length == 0 && m.getReturnType() == void.class) {
-                    if ("h".equals(m.getName())) {
-                        b.recogStopRecognitionMethod = m;
-                    } else if ("e".equals(m.getName())) {
-                        b.recogShutdownMethod = m;
-                    }
+                    // SpeechRecognizer 的全部 0-arg void 方法（shutdown / stopRecognition）均归属显式停止/取消
+                    b.recogCancelMethods.add(m);
                 }
             }
             if (b.recogStartMethod == null) return null;
 
-            b.cbOnStopListening = findNoArg(kmqCls, "h");
-            b.cbOnStopRecognition = findNoArg(kmqCls, "i");
-            for (Method m : kmqCls.getDeclaredMethods()) {
-                Class<?>[] pt = m.getParameterTypes();
-                if (pt.length == 1 && "j".equals(m.getName())) {
-                    b.cbOnTranscription = m;
-                    b.aaksClass = pt[0];
-                } else if (pt.length == 1 && "b".equals(m.getName())) {
-                    b.cbOnError = m;
+            // 回调接口方法绑定：优先采用 DexKit 精确日志字符串映射，再做结构验证回退
+            if (!names.cbStopRecognition.isEmpty()) {
+                b.cbOnStopRecognition = findNoArg(kmqCls, names.cbStopRecognition);
+            }
+            if (!names.cbStopListening.isEmpty()) {
+                for (Method m : kmqCls.getDeclaredMethods()) {
+                    if (m.getReturnType() == void.class && names.cbStopListening.contains(m.getName())) {
+                        b.cbOnStopListeningMethods.add(m);
+                    }
+                }
+            }
+            if (!names.cbTranscription.isEmpty()) {
+                for (Method m : kmqCls.getDeclaredMethods()) {
+                    Class<?>[] pt = m.getParameterTypes();
+                    if (pt.length == 1 && names.cbTranscription.equals(m.getName())) {
+                        b.cbOnTranscription = m;
+                        b.aaksClass = pt[0];
+                        break;
+                    }
+                }
+            }
+            if (!names.cbError.isEmpty()) {
+                for (Method m : kmqCls.getDeclaredMethods()) {
+                    Class<?>[] pt = m.getParameterTypes();
+                    if (pt.length == 1 && names.cbError.equals(m.getName())) {
+                        b.cbOnError = m;
+                        break;
+                    }
+                }
+            }
+
+            // 结构化兜底（无 DexKit 环境或部分日志名缺失时）
+            if (b.cbOnTranscription == null) {
+                for (Method m : kmqCls.getDeclaredMethods()) {
+                    Class<?>[] pt = m.getParameterTypes();
+                    if (pt.length == 1 && m.getReturnType() == void.class && looksLikeTranscriptionProto(pt[0])) {
+                        b.cbOnTranscription = m;
+                        b.aaksClass = pt[0];
+                        break;
+                    }
+                }
+            }
+            if (b.cbOnStopListeningMethods.isEmpty()) {
+                Method h = findNoArg(kmqCls, "h");
+                if (h != null) b.cbOnStopListeningMethods.add(h);
+                if (stopListeningReasonType != null) {
+                    for (Method m : kmqCls.getDeclaredMethods()) {
+                        Class<?>[] pt = m.getParameterTypes();
+                        if (pt.length == 1 && pt[0] == stopListeningReasonType && m.getReturnType() == void.class) {
+                            b.cbOnStopListeningMethods.add(m);
+                        }
+                    }
+                }
+            }
+            if (b.cbOnStopRecognition == null) {
+                // 若存在 1-arg stopListening(reason)，stopRecognition 后移为 j()，否则为旧版 i()
+                boolean hasArgStopListen = false;
+                for (Method m : b.cbOnStopListeningMethods) {
+                    if (m.getParameterCount() == 1) {
+                        hasArgStopListen = true;
+                        break;
+                    }
+                }
+                b.cbOnStopRecognition = findNoArg(kmqCls, hasArgStopListen ? "j" : "i");
+            }
+            if (b.cbOnError == null) {
+                for (Method m : kmqCls.getDeclaredMethods()) {
+                    Class<?>[] pt = m.getParameterTypes();
+                    if (pt.length == 1 && m.getReturnType() == void.class
+                            && !pt[0].isPrimitive()
+                            && m != b.cbOnTranscription
+                            && !b.cbOnStopListeningMethods.contains(m)) {
+                        b.cbOnError = m;
+                        break;
+                    }
                 }
             }
             return b.cbOnStopRecognition != null ? b : null;
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static boolean looksLikeTranscriptionProto(Class<?> cls) {
+        if (cls == null || cls.isPrimitive() || cls.isInterface() || cls.isEnum()) return false;
+        try {
+            boolean hasStaticSelf = false;
+            boolean hasListField = false;
+            for (Field f : cls.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) && f.getType() == cls) {
+                    hasStaticSelf = true;
+                } else if (!Modifier.isStatic(f.getModifiers()) && List.class.isAssignableFrom(f.getType())) {
+                    hasListField = true;
+                }
+            }
+            return hasStaticSelf && hasListField;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

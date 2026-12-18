@@ -232,8 +232,9 @@ private val EXTRAS = listOf(
     Toggle(XG, Prefs.PIXEL_EXTRAS, false, R.string.t_pixel_extras, R.string.s_pixel_extras, Icons.Rounded.Tune),
     Toggle(XG, Prefs.PINYIN_DIGIT_RAW, true, R.string.t_pinyin_digit, R.string.s_pinyin_digit, Icons.Rounded.Dialpad),
     Toggle(XG, Prefs.PINYIN_GLOBE_RAW, true, R.string.t_pinyin_globe, R.string.s_pinyin_globe, Icons.Rounded.Language),
-    Toggle(XG, Prefs.VOICE_POLISH, true, R.string.t_voice_polish, R.string.s_voice_polish, Icons.Rounded.AutoFixHigh,
-        note = R.string.n_voice_polish),
+    // 暂时搁置本地 LLM 语音润色，改由 xgboard-doubao 接管语音输入
+    // Toggle(XG, Prefs.VOICE_POLISH, true, R.string.t_voice_polish, R.string.s_voice_polish, Icons.Rounded.AutoFixHigh,
+    //     note = R.string.n_voice_polish),
 )
 
 private val GESTURES = listOf(
@@ -351,7 +352,7 @@ class MainActivity : ComponentActivity() {
         wtDismissed = ui.getBoolean("wt_warning_dismissed", false)
         useLanguage(AppLanguage.of(ui.getString("language", null)) ?: AppLanguage.forSystem())
         wtDeps = checkWritingToolsDeps(this)
-        loadVoicePolishConfig()
+        // loadVoicePolishConfig()
         stopObserving = ModuleService.observe { value -> onServiceChanged(value) }
         setContent {
             var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -364,10 +365,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         wtDeps = checkWritingToolsDeps(this)
-        loadVoicePolishConfig()
-        try {
-            sendBroadcast(Intent(VoicePolishHook.ACTION_VISIBILITY_PING).setPackage(XGboardModule.GBOARD))
-        } catch (_: Throwable) { }
+        // 暂时搁置本地 LLM 语音润色配置加载与握手广播
+        // loadVoicePolishConfig()
+        // try {
+        //     sendBroadcast(Intent(VoicePolishHook.ACTION_VISIBILITY_PING).setPackage(XGboardModule.GBOARD))
+        // } catch (_: Throwable) { }
     }
 
     override fun onDestroy() {
@@ -382,11 +384,30 @@ class MainActivity : ComponentActivity() {
         vpOpenAiUrl = cfg.baseUrl.ifEmpty { OpenAiVoiceRewriter.DEFAULT_BASE_URL }
         vpOpenAiKey = cfg.apiKey
         vpOpenAiModel = cfg.model.ifEmpty { OpenAiVoiceRewriter.DEFAULT_MODEL }
+        syncVoicePolishConfigToRemote(service)
     }
 
     private fun chooseVpUpstream(u: VoicePolishConfig.Upstream) {
         vpUpstream = u
         VoicePolishConfig.setUpstream(this, u)
+        syncVoicePolishConfigToRemote(service)
+    }
+
+    /** 将上游配置同步到 LSPosed API 100 RemotePreferences，避免伴侣进程未运行时 Gboard 遇 provider_invisible。 */
+    private fun syncVoicePolishConfigToRemote(svc: XposedService?) {
+        if (svc == null) return
+        val upId = VoicePolishConfig.getUpstream(this).id
+        val cfg = VoicePolishConfig.getOpenAiSettings(this)
+        ModuleService.io.execute {
+            runCatching {
+                svc.getRemotePreferences(XG).edit()
+                    .putString(Prefs.VP_UPSTREAM, upId)
+                    .putString(Prefs.VP_OPENAI_URL, cfg.baseUrl)
+                    .putString(Prefs.VP_OPENAI_KEY, cfg.apiKey)
+                    .putString(Prefs.VP_OPENAI_MODEL, cfg.model)
+                    .apply()
+            }
+        }
     }
 
     private fun vpUpstreamLabel(u: VoicePolishConfig.Upstream): String = when (u) {
@@ -475,6 +496,7 @@ class MainActivity : ComponentActivity() {
             loaded[id(XG, Prefs.BOTTOM_PADDING)] = readIntCompat(xg, Prefs.BOTTOM_PADDING, 0)
             loaded[id(XG, Prefs.CLIPBOARD_LIMIT)] = readIntCompat(xg, Prefs.CLIPBOARD_LIMIT, Prefs.DEFAULT_CLIPBOARD_LIMIT)
             loaded[id(XG, Prefs.THEME_REQUEST)] = readIntCompat(xg, Prefs.THEME_REQUEST, 0)
+            syncVoicePolishConfigToRemote(value)
             runOnUiThread {
                 if (isDestroyed || service !== value) return@runOnUiThread
                 values.putAll(loaded)
@@ -891,8 +913,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        XVoicePolishOpenAiDialog()
-        XVoicePolishTestDialog()
+        // XVoicePolishOpenAiDialog()
+        // XVoicePolishTestDialog()
     }
 
     /** Floating Home/Settings bar, as in XApps. */
@@ -998,12 +1020,12 @@ class MainActivity : ComponentActivity() {
     private fun XToggleTree(t: Toggle) {
         val kids = children(t)
         val sliders = t.key == Prefs.GLASS
-        val voicePolish = t.key == Prefs.VOICE_POLISH
-        if (kids.isEmpty() && !sliders && !voicePolish) {
+        // val voicePolish = t.key == Prefs.VOICE_POLISH
+        if (kids.isEmpty() && !sliders) {
             XToggle(t.icon, s(t.title), summary(t), bool(t), connected) { set(t, it) }
             return
         }
-        var open by rememberSaveable(t.key) { mutableStateOf(voicePolish) }
+        var open by rememberSaveable(t.key) { mutableStateOf(false) }
         val turn by animateFloatAsState(if (open) 180f else 0f, label = t.key)
         val on = bool(t)
         BasicComponent(
@@ -1029,6 +1051,7 @@ class MainActivity : ComponentActivity() {
                         setInt(Prefs.GLASS_BLUR, v, true, onFail)
                     }
                 }
+                /* 暂时搁置本地 LLM 语音润色设置项
                 if (voicePolish) {
                     XVoicePolishUpstreamRow()
                     if (vpUpstream == VoicePolishConfig.Upstream.OPENAI_COMPAT) {
@@ -1044,6 +1067,7 @@ class MainActivity : ComponentActivity() {
                         startAction = { XRowIcon(Icons.Rounded.Science) },
                         onClick = { showVpTestDialog = true })
                 }
+                */
             }
         }
     }
@@ -1416,14 +1440,16 @@ class MainActivity : ComponentActivity() {
                                 val keyboard = g.items === KEYBOARD
                                 val extras = g.items === EXTRAS
                                 val showClipLimit = g.items === CLIPBOARD && barOn()
-                                val vpExtraRows = if (extras) {
-                                    if (vpUpstream == VoicePolishConfig.Upstream.OPENAI_COMPAT) 3 else 2
-                                } else 0
-                                val count = visible.size + vpExtraRows + if (glass) 2 else if (keyboard || showClipLimit) 1 else 0
+                                // 暂时搁置本地 LLM 语音润色设置项
+                                // val vpExtraRows = if (extras) {
+                                //     if (vpUpstream == VoicePolishConfig.Upstream.OPENAI_COMPAT) 3 else 2
+                                // } else 0
+                                val count = visible.size + if (glass) 2 else if (keyboard || showClipLimit) 1 else 0
                                 MGroup(s(g.title)) {
                                     visible.forEachIndexed { i, t ->
                                         MToggle(i, count, t.icon, s(t.title), summary(t), bool(t), connected && parentOn(t)) { set(t, it) }
                                     }
+                                    /* 暂时搁置本地 LLM 语音润色设置项
                                     if (extras) {
                                         var idx = visible.size
                                         MVoicePolishUpstreamRow(idx++, count)
@@ -1434,6 +1460,7 @@ class MainActivity : ComponentActivity() {
                                         MRow(idx, count, Icons.Rounded.Science, s(R.string.vp_test_title),
                                             s(R.string.vp_test_summary)) { showVpTestDialog = true }
                                     }
+                                    */
                                     if (showClipLimit) MClipboardLimitRow(visible.size, count)
                                     if (keyboard) MSlider(visible.size, count, Icons.Rounded.VerticalAlignTop, s(R.string.padding_title), " dp",
                                         bottomPadding(), 0..48, connected) { v, onFail -> setInt(Prefs.BOTTOM_PADDING, v, false, onFail) }
@@ -1482,8 +1509,8 @@ class MainActivity : ComponentActivity() {
             text = { MText(s(R.string.soft_message)) },
             confirmButton = { MTextButton(onClick = { confirmReboot = false; softReboot() }) { MText(s(R.string.soft_confirm)) } },
             dismissButton = { MTextButton(onClick = { confirmReboot = false }) { MText(s(R.string.cancel)) } })
-        MVoicePolishOpenAiDialog()
-        MVoicePolishTestDialog()
+        // MVoicePolishOpenAiDialog()
+        // MVoicePolishTestDialog()
     }
 
     @Composable

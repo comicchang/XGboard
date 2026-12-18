@@ -41,6 +41,11 @@ public final class Prefs {
     public static final String PINYIN_GLOBE_RAW = "xgboard_pinyin_globe_raw";
     /** Gboard 原生语音停麦后自动调用本机端侧小模型整理口语（无权限或不可用时静默跳过）。 */
     public static final String VOICE_POLISH = "xgboard_voice_polish";
+    /** 语音润色上游配置镜像（存于 LSPosed API 100 RemotePreferences，供 Gboard 在伴侣进程未运行时直连调用）。 */
+    public static final String VP_UPSTREAM = "xgboard_vp_upstream";
+    public static final String VP_OPENAI_URL = "xgboard_vp_openai_url";
+    public static final String VP_OPENAI_KEY = "xgboard_vp_openai_key";
+    public static final String VP_OPENAI_MODEL = "xgboard_vp_openai_model";
     /** Maximum clipboard history items (0 = unlimited). */
     public static final String CLIPBOARD_LIMIT = "pref_clipboard_limit";
     public static final int DEFAULT_CLIPBOARD_LIMIT = 30;
