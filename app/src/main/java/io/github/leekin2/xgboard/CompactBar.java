@@ -66,12 +66,6 @@ final class CompactBar implements View.OnLayoutChangeListener {
     private static final int WRAPPER_BG_TAG = 0x7e0b5a16;
     private static final int RECHECK_TAG = 0x7e0b5a18;
 
-    /** Gboard 读取的 OEM 键盘底部预留系统属性（dp），含折叠屏专用属性。 */
-    private static final String[] KB_PAD_BOTTOM_PROPS = {
-            "ro.com.google.ime.kb_pad_port_b", "ro.com.google.ime.kb_pad_land_b",
-            "ro.com.google.ime.kbp_fport_b", "ro.com.google.ime.kbp_fland_b"
-    };
-
     private static final Map<ViewGroup, CompactBar> ATTACHED = new WeakHashMap<>();
     private static volatile WeakReference<View> liveBar = new WeakReference<>(null);
     private static volatile boolean compactDefault = true;
@@ -87,15 +81,6 @@ final class CompactBar implements View.OnLayoutChangeListener {
     public static boolean isBottomBarActive() {
         View bar = liveBar.get();
         return bar != null && bar.isAttachedToWindow() && bar.isShown() && bar.getHeight() > 0;
-    }
-
-    /** True when slim-bar mode owns the keyboard bottom spacing. */
-    private static boolean compactOn() {
-        try {
-            return GlassPrefs.get().getBoolean(Prefs.COMPACT_BAR, compactDefault);
-        } catch (Throwable t) {
-            return compactDefault;
-        }
     }
 
     /** 独立开关：是否消除底部挖孔导致的不可调死区。 */
@@ -195,8 +180,9 @@ final class CompactBar implements View.OnLayoutChangeListener {
             hookBarRecolor(injector);
             hookManagerRecolor(loader);
             hookInputViewNavPadding(loader);
-            hookDisplayCutoutBottom();
-            hookSystemPadProperty();
+            if (bottomCutoutOff()) {
+                hookDisplayCutoutBottom();
+            }
             hookBarIconCopies();
             hookPopups();
             logInfo("bottom bar hooks ready");
@@ -222,14 +208,12 @@ final class CompactBar implements View.OnLayoutChangeListener {
                                         : 0;
                                 int nav = navBottomInset(v);
                                 int limit = (nav > 0 ? nav : Math.round(32f * density)) + Math.round(8f * density);
-                                boolean rewrite = (compactOn() || bottomCutoutOff())
-                                        ? bottom != want
-                                        : ((bottom > 0 && bottom <= limit) || (bottom == 0 && want > 0))
-                                                && bottom != want;
-                                if (rewrite) {
-                                    Object[] args = chain.getArgs().toArray();
-                                    args[3] = want;
-                                    return chain.proceed(args);
+                                if ((bottom > 0 && bottom <= limit) || (bottom == 0 && want > 0)) {
+                                    if (bottom != want) {
+                                        Object[] args = chain.getArgs().toArray();
+                                        args[3] = want;
+                                        return chain.proceed(args);
+                                    }
                                 }
                             }
                         }
@@ -304,37 +288,6 @@ final class CompactBar implements View.OnLayoutChangeListener {
                 logError("WindowInsets.getDisplayCutout guard unavailable", failure);
             }
             logInfo("display cutout bottom guard ready hooks=" + hooked);
-        }
-
-        /** 仅在 ROM 确实配置了正值 kb_pad_*_b 底部预留属性时清零，未设置时不凭空造值。 */
-        private void hookSystemPadProperty() {
-            try {
-                Class<?> sp = Class.forName("android.os.SystemProperties");
-                for (Method m : sp.getDeclaredMethods()) {
-                    if (!m.getName().equals("get") || m.getReturnType() != String.class) continue;
-                    Class<?>[] types = m.getParameterTypes();
-                    if (types.length == 0 || types[0] != String.class) continue;
-                    doHook(m, chain -> {
-                        Object orig = chain.proceed();
-                        if (chain.getArg(0) instanceof String key && isKbPadBottomProp(key)
-                                && (compactOn() || bottomCutoutOff()) && orig instanceof String s && !s.isEmpty()) {
-                            try {
-                                if (Float.parseFloat(s) > 0f) return "0";
-                            } catch (NumberFormatException ignored) { }
-                        }
-                        return orig;
-                    });
-                }
-            } catch (Throwable failure) {
-                logError("keyboard pad property unavailable", failure);
-            }
-        }
-
-        private static boolean isKbPadBottomProp(String key) {
-            for (String p : KB_PAD_BOTTOM_PROPS) {
-                if (p.equals(key)) return true;
-            }
-            return false;
         }
 
         /**

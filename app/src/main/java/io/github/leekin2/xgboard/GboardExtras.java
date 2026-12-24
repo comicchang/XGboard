@@ -71,6 +71,10 @@ final class GboardExtras {
         consumeTriggers();
         globeCommittedAt = 0L;
         clearTypedLetters();
+        clearGlobeComposingState();
+        synchronized (icComposing) {
+            icComposing.clear();
+        }
     }
 
     private boolean on(String key) {
@@ -138,6 +142,17 @@ final class GboardExtras {
             // Lower the default 600dp split input area minimum so 540-610dp inner screens do not trip
             // split_keyboard_not_enough_space once side padding is accounted for.
             flags.put("split_keyboard_default_input_area_width_dp", 540L);
+        }
+        if (on(Prefs.REMOVE_BOTTOM_CUTOUT, true)) {
+            // 通过 Gboard 自身配置标志覆盖 OEM 底部预留（ro.com.google.ime.kb_pad_*_b / kbp_f*_b），
+            // 不再直接 hook SystemProperties.get。
+            for (String f : new String[] {
+                    "config_keyboard_bottom_padding_portrait",
+                    "config_keyboard_bottom_padding_landscape",
+                    "config_keyboard_bottom_padding_foldable_portrait",
+                    "config_keyboard_bottom_padding_foldable_landscape" }) {
+                flags.put(f, "0");
+            }
         }
         // Gboard reserves its own hidden bottom gap on tall screens ("keyboard_bottom_to_screen_inch"
         // on 18.8.x, "normal_keyboard_bottom_gap_from_screen_inch" before): KeyboardModeUtils offsets
@@ -378,6 +393,9 @@ final class GboardExtras {
             if (!(result instanceof Long)) return result;
             // Haptics: Gboard keeps intensity control off by asking for an impossible SDK (1024).
             if ("vibration_effect_min_sdk".equals(key)) return Long.valueOf(1024L).equals(result) ? forced : result;
+            if ("split_keyboard_default_input_area_width_dp".equals(key)) {
+                return ((Long) result) > ((Long) forced) ? forced : result;
+            }
             return forced;
         }
         if (forced instanceof Double) {
@@ -1436,21 +1454,21 @@ final class GboardExtras {
         });
     }
 
-    private static final int KEYCODE_SWITCH_LANGUAGE = -10000;
     private static final int KEYCODE_CANDIDATE_SELECT = -10002;
     private static final int KEYCODE_READING_TEXT_SELECT = -10003;
     private static final int KEYCODE_SWITCH_KEYBOARD = -10004;
-    private static final int KEYCODE_SWITCH_TO_NEXT_LANGUAGE = -10011;
-    private static final int KEYCODE_SHOW_SYSTEM_IME_PICKER = -10022;
     private static final int KEYCODE_SWITCH_TO_NON_PRIME = -10030;
     private static final int KEYCODE_SWITCH_KEYBOARD_WITH_PAYLOAD = -10104;
     private static final int KEYCODE_SWITCH_KEYBOARD_AND_CLOSE_EXT = -10117;
     private static final int KEYCODE_DEACTIVATE_SUPP_KEYBOARD = -10160;
-    private static final int KEYCODE_SWITCH_TO_NEXT_LANG_OR_IME = -10197;
     private static final int KEYCODE_SWITCH_KEYBOARD_WITH_INPUT = -10210;
 
-    private final StringBuilder typedLetters = new StringBuilder();
-    private volatile long typedLettersAt;
+    private final PinyinDigitRewrite.RawLetterBuffer typedLetters = new PinyinDigitRewrite.RawLetterBuffer();
+    private volatile boolean pinyinRawDisabled;
+    private volatile boolean globeCjkComposing;
+    private volatile boolean globePinyinSepComposing;
+    private volatile boolean globeNonPinyinComposing;
+    private volatile String globeComposingRaw;
     private volatile Object lastKeyEventObj;
     private volatile long lastKeyEventAt;
     private final ThreadLocal<Boolean> selfRewriting = ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -1460,13 +1478,13 @@ final class GboardExtras {
      * 追踪原始拼音按键流（覆盖 Gboard 中文 inlineComposing=false 时不调 setComposingText("x") 的场景），
      * 并分别记录两个独立功能的触发器：
      * 1) 数字键按下或切往数字/符号面板（?123 / 123） -> 受 PINYIN_DIGIT_RAW 控制；
-     * 2) 地球键切换语言/输入法 -> 受 PINYIN_GLOBE_RAW 控制。
-     * 注意：必须先判 1 字符 payload（字母 vs 数字），再用 KeyEvent.KEYCODE_0..9 (7..16)，
-     * 严禁用 ASCII '0'..'9' (48..57) 判 code，否则会与 KeyEvent.KEYCODE_T..Z (48..54) 冲突。
+     * 2) 地球键切换语言/输入法 -> 受 PINYIN_GLOBE_RAW 控制（仅在活跃拼音组字态下生效）。
+     * 忽略 IME_COMMIT_TEXT (-10216) 与 SHOW_SYSTEM_IME_PICKER (-10022)，并优先判断 1 字符 payload
+     * 避免 ASCII '0'..'9' (48..57) 与 KeyEvent.KEYCODE_T..Z (48..54) 冲突。
      */
     private void notePinyinRawTrigger(Object event, Object imeObj) {
         EventShape s = shape;
-        if (s == null || event == null || event.getClass() != s.type) return;
+        if (pinyinRawDisabled || s == null || event == null || event.getClass() != s.type) return;
         long nowEv = android.os.SystemClock.uptimeMillis();
         if (event == lastKeyEventObj && nowEv - lastKeyEventAt < 8L) return;
         lastKeyEventObj = event;
@@ -1485,27 +1503,7 @@ final class GboardExtras {
                 Object entry = Array.get(data, i);
                 if (entry == null) continue;
                 int code = s.code.getInt(entry);
-                Object payload = s.payload.get(entry);
-                if (payload instanceof CharSequence cs && cs.length() == 1) {
-                    char ch = cs.charAt(0);
-                    if (PinyinDigitRewrite.isDigit(ch)) {
-                        if (digitOn) digitTriggerAt = nowEv;
-                        return;
-                    }
-                    if (isPress && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))) {
-                        appendTypedLetter(ch);
-                        consumeTriggers();
-                        return;
-                    }
-                }
-                if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) {
-                    if (digitOn) digitTriggerAt = nowEv;
-                    return;
-                }
-                if (isDigitPanelSwitch(code, payload)) {
-                    if (digitOn) digitTriggerAt = nowEv;
-                    return;
-                }
+                if (PinyinGlobeRewrite.isIgnoredKeycode(code)) continue;
                 if (isLanguageSwitch(code)) {
                     if (globeOn) {
                         globeTriggerAt = nowEv;
@@ -1522,7 +1520,33 @@ final class GboardExtras {
                 if (code == KeyEvent.KEYCODE_SPACE || code == KeyEvent.KEYCODE_ENTER
                         || code == KEYCODE_CANDIDATE_SELECT || code == KEYCODE_READING_TEXT_SELECT) {
                     clearTypedLetters();
+                    clearGlobeComposingState();
                     consumeTriggers();
+                    return;
+                }
+                Object payload = s.payload.get(entry);
+                if (payload instanceof CharSequence cs && cs.length() == 1) {
+                    char ch = cs.charAt(0);
+                    if (PinyinDigitRewrite.isDigit(ch)) {
+                        if (digitOn) digitTriggerAt = nowEv;
+                        return;
+                    }
+                    if (isPress) {
+                        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+                            appendTypedLetter(ch);
+                            consumeTriggers();
+                        } else {
+                            typedLetters.invalidate();
+                        }
+                        return;
+                    }
+                }
+                if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) {
+                    if (digitOn) digitTriggerAt = nowEv;
+                    return;
+                }
+                if (isDigitPanelSwitch(code, payload)) {
+                    if (digitOn) digitTriggerAt = nowEv;
                     return;
                 }
                 if (isPress && payload == null) {
@@ -1535,7 +1559,10 @@ final class GboardExtras {
                 }
             }
         } catch (Throwable failure) {
-            shape = null;
+            pinyinRawDisabled = true;
+            clearTypedLetters();
+            clearGlobeComposingState();
+            consumeTriggers();
             module.error("pinyin trigger disabled", failure);
         }
     }
@@ -1551,41 +1578,41 @@ final class GboardExtras {
     }
 
     private void appendTypedLetter(char c) {
-        long now = android.os.SystemClock.uptimeMillis();
-        synchronized (typedLetters) {
-            if (typedLetters.length() > 0 && now - typedLettersAt > 10_000L) {
-                typedLetters.setLength(0);
-            }
-            if (typedLetters.length() < 32) {
-                typedLetters.append(c);
-            }
-            typedLettersAt = now;
-        }
+        typedLetters.append(c, android.os.SystemClock.uptimeMillis());
     }
 
     private void popTypedLetter() {
-        synchronized (typedLetters) {
-            if (typedLetters.length() > 0) {
-                typedLetters.setLength(typedLetters.length() - 1);
-                typedLettersAt = android.os.SystemClock.uptimeMillis();
-            }
-        }
+        typedLetters.pop(android.os.SystemClock.uptimeMillis());
     }
 
     private String currentTypedLetters() {
-        long now = android.os.SystemClock.uptimeMillis();
-        synchronized (typedLetters) {
-            if (typedLetters.length() == 0 || now - typedLettersAt > 10_000L) {
-                typedLetters.setLength(0);
-                return null;
-            }
-            return typedLetters.toString();
-        }
+        return typedLetters.snapshot(android.os.SystemClock.uptimeMillis());
     }
 
     private void clearTypedLetters() {
-        synchronized (typedLetters) {
-            typedLetters.setLength(0);
+        typedLetters.clear();
+    }
+
+    private void clearGlobeComposingState() {
+        globeCjkComposing = false;
+        globePinyinSepComposing = false;
+        globeNonPinyinComposing = false;
+        globeComposingRaw = null;
+    }
+
+    private static boolean isChineseSubtype(InputMethodService ime) {
+        if (ime == null) return false;
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) ime.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm == null) return false;
+            android.view.inputmethod.InputMethodSubtype sub = imm.getCurrentInputMethodSubtype();
+            if (sub == null) return false;
+            String tag = sub.getLanguageTag();
+            if (tag == null || tag.isEmpty()) tag = sub.getLocale();
+            return PinyinGlobeRewrite.isChineseLanguageTag(tag);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -1604,14 +1631,19 @@ final class GboardExtras {
         return target.contains("digit") || target.contains("symbol") || target.contains("number");
     }
 
-    /** 点地球键切换语言或输入法时直接把未选字的原始拼音上屏，避免 Gboard 切走时直接丢弃组字缓冲。 */
+    /** 点地球键切换语言或输入法时，仅在活跃拼音组字态下将原始字母直接上屏。 */
     private void commitRawOnGlobeSwitch(InputMethodService ime) {
-        if (ime == null || !on(Prefs.PINYIN_GLOBE_RAW, true)) return;
+        if (pinyinRawDisabled || ime == null || !on(Prefs.PINYIN_GLOBE_RAW, true)) return;
         android.view.inputmethod.InputConnection ic = ime.getCurrentInputConnection();
         if (ic == null) return;
-        String raw = currentTypedLetters();
-        if (raw == null || raw.isEmpty()) return;
+        String raw = globeComposingRaw != null ? globeComposingRaw : currentTypedLetters();
+        if (!PinyinGlobeRewrite.isActivePinyinComposition(
+                globeCjkComposing, globePinyinSepComposing, globeNonPinyinComposing,
+                isChineseSubtype(ime), raw)) {
+            return;
+        }
         clearTypedLetters();
+        clearGlobeComposingState();
         clearComposingState(ic);
         consumeTriggers();
         globeCommittedAt = android.os.SystemClock.uptimeMillis();
@@ -1651,13 +1683,9 @@ final class GboardExtras {
         if (hooked > 0) module.info("pinyin globe switch hooks ready: " + hooked);
     }
 
-    /** 仅识别地球键切换语言或切换系统输入法的事件。 */
+    /** 仅识别真正触发地球键切换语言或切换系统输入法的事件（不含 -10022 输入法列表弹窗）。 */
     private static boolean isLanguageSwitch(int code) {
-        return code == KEYCODE_SWITCH_LANGUAGE
-                || code == KEYCODE_SWITCH_TO_NEXT_LANGUAGE
-                || code == KEYCODE_SHOW_SYSTEM_IME_PICKER
-                || code == KEYCODE_SWITCH_TO_NEXT_LANG_OR_IME
-                || code == KeyEvent.KEYCODE_LANGUAGE_SWITCH;
+        return code == KeyEvent.KEYCODE_LANGUAGE_SWITCH || PinyinGlobeRewrite.isLanguageSwitch(code);
     }
 
     // ---------------------------------------------------------------- pinyin + digit raw letters
@@ -1698,16 +1726,16 @@ final class GboardExtras {
                     }
                     if (chain.getArg(0) instanceof CharSequence text) {
                         Object self = chain.getThisObject();
-                        if (!composing && globeCommittedFresh()
-                                && PinyinDigitRewrite.isCjkIdeographs(text.toString())) {
+                        if (!composing && PinyinGlobeRewrite.shouldSuppressTrailingCjk(
+                                text.toString(), globeCommittedAt, android.os.SystemClock.uptimeMillis())) {
                             globeCommittedAt = 0L;
                             module.info("pinyin globe dedup cjk: " + text.length());
                             return Boolean.TRUE;
                         }
                         Composing st = composingState(self);
                         String raw = st.raw != null ? st.raw : currentTypedLetters();
-                        boolean digitHit = on(Prefs.PINYIN_DIGIT_RAW, true) && digitTriggerFresh();
-                        boolean globeHit = on(Prefs.PINYIN_GLOBE_RAW, true) && globeTriggerFresh();
+                        boolean digitHit = !pinyinRawDisabled && on(Prefs.PINYIN_DIGIT_RAW, true) && digitTriggerFresh();
+                        boolean globeHit = !pinyinRawDisabled && on(Prefs.PINYIN_GLOBE_RAW, true) && globeTriggerFresh();
                         if (raw != null && (digitHit || globeHit)) {
                             String rewritten = PinyinDigitRewrite.rewrite(text.toString(), raw);
                             if (rewritten != null) {
@@ -1716,6 +1744,7 @@ final class GboardExtras {
                                 st.raw = null;
                                 st.cjkComposing = false;
                                 clearTypedLetters();
+                                clearGlobeComposingState();
                                 consumeTriggers();
                                 module.info("pinyin " + (globeHit ? "globe" : "digit") + " rewrite: "
                                         + raw.length() + " raw + "
@@ -1737,11 +1766,40 @@ final class GboardExtras {
                                 st.raw = null;
                                 st.cjkComposing = !s.isEmpty() && PinyinDigitRewrite.isCjkIdeographs(s);
                             }
+                            if (s.isEmpty()) {
+                                clearGlobeComposingState();
+                                clearTypedLetters();
+                            } else if (PinyinDigitRewrite.isCjkIdeographs(s)) {
+                                globeCjkComposing = true;
+                                globePinyinSepComposing = false;
+                                globeNonPinyinComposing = false;
+                                globeComposingRaw = null;
+                            } else if (PinyinGlobeRewrite.isPinyinWithSeparator(s)) {
+                                String stripped = PinyinGlobeRewrite.stripPinyinSeparators(s);
+                                String typed = currentTypedLetters();
+                                if (stripped != null && typed != null && stripped.equalsIgnoreCase(typed)) {
+                                    globeCjkComposing = false;
+                                    globePinyinSepComposing = true;
+                                    globeNonPinyinComposing = false;
+                                    globeComposingRaw = stripped;
+                                } else {
+                                    globeCjkComposing = false;
+                                    globePinyinSepComposing = false;
+                                    globeNonPinyinComposing = true;
+                                    globeComposingRaw = null;
+                                }
+                            } else {
+                                globeCjkComposing = false;
+                                globePinyinSepComposing = false;
+                                globeNonPinyinComposing = true;
+                                globeComposingRaw = null;
+                            }
                         } else {
                             // 任意提交结束当前组字并清掉触发器。
                             st.raw = null;
                             st.cjkComposing = false;
                             clearTypedLetters();
+                            clearGlobeComposingState();
                             consumeTriggers();
                         }
                     }
@@ -1754,12 +1812,16 @@ final class GboardExtras {
                     Composing st = composingState(self);
                     String raw = st.raw != null ? st.raw : currentTypedLetters();
                     Method cm = funnelCommitText;
-                    boolean digitHit = on(Prefs.PINYIN_DIGIT_RAW, true) && digitTriggerFresh();
-                    boolean globeHit = on(Prefs.PINYIN_GLOBE_RAW, true) && globeTriggerFresh();
+                    boolean digitHit = !pinyinRawDisabled && on(Prefs.PINYIN_DIGIT_RAW, true) && digitTriggerFresh();
+                    boolean globeHit = !pinyinRawDisabled && on(Prefs.PINYIN_GLOBE_RAW, true) && globeTriggerFresh()
+                            && PinyinGlobeRewrite.isActivePinyinComposition(
+                                    globeCjkComposing, globePinyinSepComposing, globeNonPinyinComposing,
+                                    isChineseSubtype(activeIme.get()), raw);
                     if (cm != null && raw != null && ((st.cjkComposing && digitHit) || globeHit)) {
                         st.raw = null;
                         st.cjkComposing = false;
                         clearTypedLetters();
+                        clearGlobeComposingState();
                         consumeTriggers();
                         if (globeHit) globeCommittedAt = android.os.SystemClock.uptimeMillis();
                         module.info("pinyin " + (globeHit ? "globe" : "digit")
@@ -1773,6 +1835,7 @@ final class GboardExtras {
                     }
                     clearComposingState(self);
                     clearTypedLetters();
+                    clearGlobeComposingState();
                     return chain.proceed();
                 });
                 hooked++;
@@ -1781,6 +1844,7 @@ final class GboardExtras {
                 module.hook(m, chain -> {
                     clearComposingState(chain.getThisObject());
                     clearTypedLetters();
+                    clearGlobeComposingState();
                     return chain.proceed();
                 });
                 hooked++;
@@ -1816,11 +1880,6 @@ final class GboardExtras {
     private boolean globeTriggerFresh() {
         long at = globeTriggerAt;
         return at != 0L && android.os.SystemClock.uptimeMillis() - at <= 1000L;
-    }
-
-    private boolean globeCommittedFresh() {
-        long at = globeCommittedAt;
-        return at != 0L && android.os.SystemClock.uptimeMillis() - at <= 500L;
     }
 
     private void consumeTriggers() {

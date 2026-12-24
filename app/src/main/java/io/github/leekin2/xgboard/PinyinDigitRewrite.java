@@ -78,4 +78,79 @@ public final class PinyinDigitRewrite {
         }
         return true;
     }
+
+    /**
+     * 追踪当前组字轮次键入的原始 ASCII 字母。
+     * 若中途停顿超过 10 秒、长度超过 32 或遇到非字母字符导致缓冲不完整，则标记为失效直至 clear()，
+     * 由调用方直接跳过改写/上屏，避免只提交残缺片段。
+     */
+    static final class RawLetterBuffer {
+        static final long PAUSE_LIMIT_MS = 10_000L;
+        static final int MAX_LEN = 32;
+
+        private final StringBuilder buf = new StringBuilder();
+        private long updatedAtMs;
+        private boolean incomplete;
+
+        synchronized void append(char c, long nowMs) {
+            if (incomplete) {
+                updatedAtMs = nowMs;
+                return;
+            }
+            if (buf.length() > 0 && nowMs - updatedAtMs > PAUSE_LIMIT_MS) {
+                buf.setLength(0);
+                incomplete = true;
+                updatedAtMs = nowMs;
+                return;
+            }
+            if (buf.length() >= MAX_LEN) {
+                buf.setLength(0);
+                incomplete = true;
+                updatedAtMs = nowMs;
+                return;
+            }
+            buf.append(c);
+            updatedAtMs = nowMs;
+        }
+
+        synchronized void pop(long nowMs) {
+            if (incomplete) {
+                updatedAtMs = nowMs;
+                return;
+            }
+            if (buf.length() > 0 && nowMs - updatedAtMs > PAUSE_LIMIT_MS) {
+                buf.setLength(0);
+                incomplete = true;
+                updatedAtMs = nowMs;
+                return;
+            }
+            if (buf.length() > 0) {
+                buf.setLength(buf.length() - 1);
+                updatedAtMs = nowMs;
+            }
+        }
+
+        synchronized void invalidate() {
+            buf.setLength(0);
+            incomplete = true;
+        }
+
+        synchronized String snapshot(long nowMs) {
+            if (incomplete || buf.length() == 0) {
+                return null;
+            }
+            if (nowMs - updatedAtMs > PAUSE_LIMIT_MS) {
+                buf.setLength(0);
+                incomplete = true;
+                return null;
+            }
+            return buf.toString();
+        }
+
+        synchronized void clear() {
+            buf.setLength(0);
+            incomplete = false;
+            updatedAtMs = 0L;
+        }
+    }
 }
